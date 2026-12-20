@@ -5,6 +5,10 @@ from enum import Enum
 import numpy as np
 
 PALM = (0, 5, 9, 13, 17)  # wrist + the base of each finger
+# the widest entry cone and turn cutoff: a sign picked nearer edge on than this comes out wrong
+# under ordinary palm noise (about 1 in 10000 pictures at 80, 1 in 200 at 85 with 3 deg wobble)
+TURN_LIMIT_DEG = 80.0
+TURNS = ("hand_face_cone_deg", "hand_max_turn_deg")
 
 
 class Skip(Enum):

@@ -4,8 +4,9 @@ from itertools import pairwise
 import numpy as np
 import pytest
 
+from src.inputs import hand_process
 from src.inputs.hand import SKIP, HandIntent
-from src.inputs.palm import PALM, PalmTilt, palm_angles, palm_normal
+from src.inputs.palm import PALM, TURN_LIMIT_DEG, TURNS, PalmTilt, palm_angles, palm_normal
 from src.io.settings import BASE, load
 from tests.unit.test_hand_angles import FLAT, fingertips_down, mirror, right_side_down, world
 
@@ -176,3 +177,44 @@ def test_a_neutral_40_degrees_off_square_still_reaches_the_full_corner():
         assert angles == pytest.approx(corner)
         out = hand.update(angles, t)
     assert (out.x, out.y) == (1.0, 1.0)
+
+
+class CameraReached(Exception):
+    pass
+
+
+def camera_never(*a, **kw):
+    raise CameraReached
+
+
+@pytest.mark.parametrize("key", TURNS)
+@pytest.mark.parametrize("bad", [85.0, 90.0, 0.0, -10.0, "70", True])
+def test_the_hand_process_will_not_start_with_a_cone_or_cutoff_near_edge_on(monkeypatch, key, bad):
+    # a hand edited settings file cannot get round the settings page's limit
+    cfg = load(local=BASE)
+    cfg["input"][key] = bad
+    monkeypatch.setattr(hand_process, "load", lambda: cfg)
+    monkeypatch.setattr(hand_process, "find_camera", camera_never)
+    with pytest.raises(SystemExit, match=key):
+        hand_process.main()
+
+
+@pytest.mark.parametrize("value", [None, TURN_LIMIT_DEG], ids=["checked in", "at the limit"])
+def test_the_hand_process_starts_with_the_checked_in_cone_and_cutoff(monkeypatch, value):
+    cfg = load(local=BASE)
+    if value is not None:
+        cfg["input"].update(dict.fromkeys(TURNS, value))
+    monkeypatch.setattr(hand_process, "load", lambda: cfg)
+    monkeypatch.setattr(hand_process, "find_camera", camera_never)
+    with pytest.raises(CameraReached):
+        hand_process.main()
+
+
+@HANDS
+def test_at_the_limit_a_palm_turned_just_past_edge_on_is_never_read_the_other_way(flat):
+    # 5 degrees past edge on would read as 85 the other way with an 85 degree cone and cutoff
+    for deg in (91, 95, 99):
+        tilt = PalmTilt(TURN_LIMIT_DEG, TURN_LIMIT_DEG)
+        assert tilt.read(normal(right_side_down(flat, deg))) is SKIP and tilt.sign is None
+    wide = PalmTilt(85.0, 85.0)
+    assert wide.read(normal(right_side_down(flat, 95)))[0] == pytest.approx(-85.0)

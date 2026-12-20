@@ -20,6 +20,7 @@ from src.inputs.hand import (
     send_intent,
 )
 from src.inputs.hand_view import JPEG_PERIOD_S, frame_jpg, publish
+from src.inputs.palm import TURN_LIMIT_DEG, TURNS
 from src.inputs.prediction import HandPredictor, LeadMarker
 from src.io.camera import WARMUP_READS, CameraSource, find_camera, overhead_shape
 from src.io.settings import ROOT, load
@@ -46,6 +47,17 @@ def reading_for(mode: str, inp: dict):
     if mode not in MODES:
         raise SystemExit(f"input.hand_mode must be one of {', '.join(MODES)}, not {mode!r}")
     return readings(inp)[mode]
+
+
+def check_turns(inp: dict) -> None:
+    # a hand edited settings file must not get past the bound the settings page keeps
+    for key in TURNS:
+        v = inp[key]
+        number = isinstance(v, int | float) and not isinstance(v, bool)
+        if not (number and 0 < v <= TURN_LIMIT_DEG):
+            raise SystemExit(
+                f"input.{key} must be above 0 and at most {TURN_LIMIT_DEG:g}, not {v!r}"
+            )
 
 
 def tracker(cfg: dict) -> HandIntent:
@@ -165,7 +177,9 @@ def run(
 def main() -> None:
     cfg = load()
     inp = cfg["input"]
-    reading_for(inp["hand_mode"], inp)  # a bad setting stops here, not on the first frame
+    # a bad setting stops here, not on the first frame
+    reading_for(inp["hand_mode"], inp)
+    check_turns(inp)
     read = readings(inp)
     overhead = overhead_shape(cfg["rig"])
     cap = cv2.VideoCapture(find_camera(lambda s: s != overhead, "a webcam picture"))
