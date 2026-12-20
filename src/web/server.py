@@ -191,6 +191,10 @@ def make_app(loop) -> FastAPI:
                         game.save(name)
                     if msg.get("recentre") and loop.hand is not None:
                         loop.hand.recentre()
+                    # display only, so the hand cam's lead switches while armed too
+                    show_lead = getattr(loop.hand, "show_lead", None)
+                    if isinstance(msg.get("hand_lead_view"), bool) and show_lead is not None:
+                        show_lead(msg["hand_lead_view"])
                 except Exception as e:
                     print(f"ws message dropped: {e!r}")
                 snap = loop.snapshot()

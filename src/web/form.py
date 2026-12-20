@@ -6,6 +6,7 @@ from dataclasses import asdict
 from src import switches
 from src.contracts import Choices
 from src.games import maze
+from src.inputs.prediction import SLOPE_MIN
 from src.io import settings
 from src.modes import MODES, make_mode
 from src.modes.spot import held
@@ -21,7 +22,14 @@ POSITIVE = (
     ("vision", "line_min_mm"),
     ("vision", "line_step_mm"),
     ("control", "sim_tick_hz"),
+    ("input", "hand_median_n"),
+    ("input", "lead_frames"),
+    ("input", "lead_fade_s"),
+    ("input", "lead_min_cutoff_hz"),
+    ("input", "lead_d_cutoff_hz"),
 )
+# counts that need more than one
+MINIMUMS = {("input", "lead_frames"): SLOPE_MIN}
 ONE_OF = {
     ("control", "mode"): tuple(MODES),
     ("input", "hand_mode"): switches.ALLOWED["hand_mode"],
@@ -79,6 +87,8 @@ def check(cfg: dict, changes: dict) -> dict[tuple[str, str], object]:
             raise ValueError(f"{path} {e}") from None
         if (section, key) in POSITIVE and value <= 0:
             raise ValueError(f"{path} must be above 0")
+        if (section, key) in MINIMUMS and value < MINIMUMS[section, key]:
+            raise ValueError(f"{path} must be at least {MINIMUMS[section, key]}")
         if value not in ONE_OF.get((section, key), (value,)):
             raise ValueError(f"{path} must be one of {', '.join(ONE_OF[section, key])}")
         out[section, key] = value

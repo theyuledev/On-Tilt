@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 
 from src.contracts import Intent
+from src.inputs.hand import HandIntent
 from src.inputs.prediction import HandPredictor
+from src.io.settings import BASE, load
 
 pytestmark = pytest.mark.unit
 
@@ -48,12 +50,15 @@ def test_a_reversal_stops_extrapolating_on_that_axis():
 
 
 @pytest.mark.parametrize("xy", [(1.0, 1.0), (-1.0, 1.0), (3.0, -4.0), (0.0, 0.0)])
-def test_every_output_is_finite_and_inside_the_unit_disk(xy):
+def test_every_output_is_finite_and_inside_the_unit_square(xy):
+    # per axis like HandIntent, so a full corner stays a full corner
     predictor = HandPredictor()
     for i in range(5):
         out = predictor.update(sample(xy[0] * i, i * 0.1, xy[1] * i), i * 0.1 + 1.0)
         assert math.isfinite(out.x) and math.isfinite(out.y)
-        assert math.hypot(out.x, out.y) <= 1.0 + 1e-12
+        assert abs(out.x) <= 1.0 and abs(out.y) <= 1.0
+    if xy != (0.0, 0.0):
+        assert (abs(out.x), abs(out.y)) == (1.0, 1.0)
 
 
 def test_old_samples_get_at_most_one_observed_frame_of_prediction_and_keep_their_stamp():
@@ -79,11 +84,44 @@ def test_lost_or_nonfinite_input_is_invalid_and_clears_prediction(bad):
 
 @pytest.mark.parametrize("stamp", [0.1, 0.05])
 def test_duplicate_or_older_measurements_reset_prediction(stamp):
+    # run() drops such a picture before the model, so this is only a backstop
     predictor = HandPredictor()
     predictor.update(sample(0.0, 0.0), 0.05)
     predictor.update(sample(0.1, 0.1), 0.15)
     assert predictor.update(sample(0.2, stamp), 0.2) == sample(0.2, stamp)
     assert not predictor.history
+
+
+@pytest.mark.parametrize(
+    "stamps", [(0.0, 0.1, 0.1, 0.2), (0.0, 0.1, 0.05, 0.2), (0.0, 0.1, 0.1004, 0.2)]
+)
+def test_run_drops_repeated_older_and_same_ms_captures_before_the_predictor_sees_them(
+    stamps, monkeypatch
+):
+    from src.inputs import hand_process
+
+    pending = [SimpleNamespace(image=np.zeros((2, 2)), t_s=t) for t in stamps]
+    seen = []
+
+    class Frames:
+        @property
+        def running(self):
+            return bool(pending)
+
+        def read(self):
+            return pending.pop(0)
+
+    class Predictor(HandPredictor):
+        def update(self, intent, published_t, **kw):
+            seen.append(intent.t_s)
+            return super().update(intent, published_t, **kw)
+
+    monkeypatch.setattr(hand_process, "HandPredictor", Predictor)
+    hand = HandIntent({**load(local=BASE)["input"], "hand_mode": "palm"})
+    hand_process.run(
+        Frames(), lambda image, t: (0.5, 0.5), hand, lambda intent, **flags: None, clock=lambda: 9.0
+    )
+    assert seen == [0.0, 0.1, 0.2]
 
 
 def test_recentre_drops_the_old_velocity():
@@ -95,9 +133,6 @@ def test_recentre_drops_the_old_velocity():
 
 
 def test_a_single_landmark_glitch_cannot_kick_the_smoothed_prediction():
-    from src.inputs.hand import HandIntent
-    from src.io.settings import BASE, load
-
     cfg = load(local=BASE)["input"]
     hand, predictor = HandIntent(cfg), HandPredictor()
     hand.update((0.0, 0.0), 0.0, recentre=True)
@@ -140,7 +175,9 @@ def test_run_uses_capture_times_and_predicts_with_age_after_inference():
             return frames.pop(0)
 
     class Hand:
-        seen, calibrating, progress, mode = True, False, 1.0, "tilt"
+        seen, calibrating, progress, mode, ramping = True, False, 1.0, "palm", False
+        # these captures are 0.1 s apart, slower than the gap that starts the prediction over
+        cfg = {**load(local=BASE)["input"], "hand_predict_gap_s": 1.0}
 
         def update(self, reading, t, recentre):
             readings.append(t)
@@ -157,6 +194,7 @@ def test_run_uses_capture_times_and_predicts_with_age_after_inference():
 
     run(Frames(), detect, Hand(), lambda intent, **flags: sent.append((intent, flags)), clock=clock)
     assert readings == [1.0, 1.1, 1.2]
-    assert sent[-1][0].x == pytest.approx(0.24)
+    # one frame ahead at the slower speed, for the model's run time up to hand_predict_s
+    assert sent[-1][0].x == pytest.approx(0.2 + min(0.04, Hand.cfg["hand_predict_s"]))
     assert [intent.t_s for intent, _ in sent] == readings
     assert all(flags["lag_s"] == pytest.approx(0.04) for _, flags in sent)

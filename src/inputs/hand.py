@@ -7,9 +7,18 @@ from statistics import median
 
 from src.contracts import Intent
 from src.inputs.one_euro import one_euro
-from src.inputs.palm import PALM, palm_angles, palm_center  # noqa: F401
+from src.inputs.palm import (  # noqa: F401
+    PALM,
+    SKIP,
+    PalmTilt,
+    Skip,
+    palm_angles,
+    palm_center,
+    palm_normal,
+)
 
 RECENTRE = b"c"
+LEAD = {True: b"lead 1", False: b"lead 0"}
 SPAN = {"tilt": "hand_tilt_span_deg", "palm": "hand_span"}
 
 
@@ -17,32 +26,48 @@ def _clamp(v: float) -> float:
     return max(-1.0, min(1.0, v))
 
 
-def _signs(cfg: dict) -> tuple[float, float]:
+def signs(cfg: dict) -> tuple[float, float]:
     # webcam above the hand looking down, image top away from the player, not mirrored:
     # tilt: right side down reads roll +, fingertips down reads pitch -
     # palm: image x is the player's right, image y points back at the player
     return (-1.0 if cfg["hand_flip_x"] else 1.0), (1.0 if cfg["hand_flip_y"] else -1.0)
 
 
+def _finite(v) -> bool:
+    try:
+        return math.isfinite(v)
+    except TypeError:
+        return False
+
+
 class HandIntent:
-    """Palm tilt in degrees or palm spot in the image -> intent from -1 to 1."""
+    """Palm tilt in degrees or palm spot in the image -> intent from -1 to 1.
+
+    A broken reading or capture stamp comes back as SKIP and leaves every bit of state alone."""
 
     def __init__(self, cfg: dict, *, stale_s: float | None = None):
         self.cfg = cfg
-        self.stale_s = cfg["neutral_s"] if stale_s is None else stale_s
+        # a longer gap between used captures is a lost hand; None leaves gaps to the neutral rules
+        self.stale_s = stale_s
         self.seen = False
+        self.palm = PalmTilt.from_cfg(cfg)
         self.set_mode(cfg["hand_mode"])
 
     def set_mode(self, mode: str) -> None:
         # tilt reads degrees and palm reads image fractions, so neutral and filter start over
         self.mode, self.span = mode, self.cfg[SPAN[mode]]
         self.neutral: tuple[float, float] | None = None
+        self.neutral_sign: float | None = None
         self._samples: list[tuple[float, float, float]] = []
         self._last_seen: float | None = None
-        self._last_capture: float | None = None
+        self._used: float | None = None
+        self._gapped: float | None = None
         self._euro = (None, None)
-        self._readings = deque(maxlen=3)
+        self._readings = deque(maxlen=self.cfg["hand_median_n"])
         self._appear = 0.0
+        self.palm.reset()
+        self.angles: tuple[float, float] | None = None
+        self.tilt_sign: float | None = None
 
     @property
     def calibrating(self) -> bool:
@@ -57,25 +82,54 @@ class HandIntent:
             return 0.0
         return min(1.0, (self._samples[-1][0] - self._samples[0][0]) / self.cfg["neutral_s"])
 
+    @property
+    def ramping(self) -> bool:
+        # still easing in after the hand showed up or the neutral moved
+        return self._used is not None and self._used - self._appear < self.cfg["key_ramp_s"]
+
+    def _new(self, t) -> bool:
+        return _finite(t) and (self._used is None or t > self._used)
+
+    def tilt(self, normal, t: float) -> tuple[float, float] | Skip | None:
+        """Palm normal -> (roll, pitch) degrees, SKIP, or None past the turn cutoff.
+        Runs before update in tilt mode; only update moves the stamp on."""
+        if not self._new(t):
+            return SKIP
+        self._gap(t)
+        angles = self.palm.read(normal)
+        if angles is SKIP:
+            return SKIP
+        self.angles, self.tilt_sign = angles, self.palm.sign
+        return angles
+
     def update(
         self, reading: tuple[float, float] | None, t: float, recentre: bool = False
-    ) -> Intent:
+    ) -> Intent | Skip:
+        if not self._new(t):
+            return SKIP
+        if reading is not None and not all(_finite(v) for v in reading):
+            return SKIP
+        out = self._update(reading, t, recentre)
+        if out is not SKIP:
+            self._used = t
+        return out
+
+    def _update(self, reading, t: float, recentre: bool) -> Intent | Skip:
         cfg = self.cfg
-        if not math.isfinite(t):
-            return Intent(0.0, 0.0, False, self._last_seen or 0.0)
-        if self._last_capture is not None and t <= self._last_capture:
-            return Intent(0.0, 0.0, False, t)
-        self._last_capture = t
-        if reading is not None and not all(math.isfinite(v) for v in reading):
-            reading = None
-        if reading is not None and self._last_seen is not None:
-            if t - self._last_seen > self.stale_s:
-                self._lost(t)
-                self._samples = []
-        was_seen, self.seen = self.seen, reading is not None
         if reading is None:
             return self._lost(t)
+        self._gap(t)
+        if (
+            self.mode == "tilt"
+            and self.neutral is not None
+            and None not in (self.neutral_sign, self.tilt_sign)
+            and self.tilt_sign != self.neutral_sign
+        ):
+            # the other hand, or the hand turned over: its neutral means nothing now
+            self.neutral, self.neutral_sign = None, None
+            self._samples = []
 
+        was_seen, self.seen = self.seen, True
         self._last_seen = t
         if not was_seen:
             self._appear = t
@@ -83,6 +137,11 @@ class HandIntent:
             self._euro = (None, None)
             self._readings.clear()
         at = self._smooth(reading, t)
+        if not all(math.isfinite(v) for v in at):
+            # only a broken stage upstream gets here, and it must never clamp to a full tilt
+            self._euro = (None, None)
+            self._readings.clear()
+            return SKIP
         if recentre:
             self._set_neutral(at, t)
         if self.neutral is None:
@@ -90,7 +149,7 @@ class HandIntent:
             if not self._lock_neutral(t):
                 return Intent(x=0.0, y=0.0, valid=False, t_s=t)
 
-        sx, sy = _signs(cfg)
+        sx, sy = signs(cfg)
         # ease in after the hand shows up or the neutral moves, so the plate never jumps
         ramp_s = cfg["key_ramp_s"]
         ramp = min(1.0, (t - self._appear) / ramp_s) if ramp_s > 0 else 1.0
@@ -98,19 +157,31 @@ class HandIntent:
         y = _clamp(sy * (at[1] - self.neutral[1]) / self.span) * ramp
         return Intent(x=x, y=y, valid=True, t_s=t)
 
+    def _gap(self, t: float) -> None:
+        # a long gap in captures is a lost hand; once per stamp, so tilt then update agree
+        if self.stale_s is None or self._last_seen is None or self._gapped == t:
+            return
+        if t - self._last_seen > self.stale_s:
+            self._gapped = t
+            self._lost(t)
+            self._samples = []  # time nobody saw cannot count towards a neutral
+
     def _lost(self, t: float) -> Intent:
         self.seen = False
         self._euro = (None, None)
         self._readings.clear()
+        self.palm.reset()
+        self.angles = self.tilt_sign = None
         gone = t - self._last_seen if self._last_seen is not None else 0.0
         if gone > self.cfg["neutral_s"]:
             self._samples = []
         # a short dropout keeps the neutral so the player does not hold still again
         if gone > self.cfg["neutral_keep_s"]:
-            self.neutral = None
+            self.neutral, self.neutral_sign = None, None
         return Intent(x=0.0, y=0.0, valid=False, t_s=t)
 
     def _smooth(self, reading: tuple[float, float], t: float) -> tuple[float, float]:
+        # a median of the last few readings first, so one wild pose never opens the filter
         self._readings.append(reading)
         if len(self._readings) == self._readings.maxlen:
             reading = tuple(median(vs) for vs in zip(*self._readings, strict=True))
@@ -136,7 +207,7 @@ class HandIntent:
         return True
 
     def _set_neutral(self, at: tuple[float, float], t: float) -> None:
-        self.neutral = at
+        self.neutral, self.neutral_sign = at, self.tilt_sign
         self._samples = []
         self._appear = t
 
@@ -161,13 +232,25 @@ def send_intent(
     progress: float = 0.0,
     lag_s: float | None = None,
     mode: str | None = None,
+    lead: tuple[float, float, float] | None = None,
+    view_lead: bool | None = None,
 ) -> None:
     msg = {**asdict(intent), "seen": seen, "calibrating": calibrating, "progress": progress}
     if lag_s is not None:
         msg["lag_s"] = lag_s
     if mode is not None:
         msg["mode"] = mode
+    if lead is not None or view_lead is not None:
+        msg["lead"] = list(lead) if lead is not None else None
+        msg["view_lead"] = view_lead
     sock.sendto(json.dumps(msg).encode(), ("127.0.0.1", port))
+
+
+def _lead(raw) -> tuple[float, float, float] | None:
+    # display only: anything but three finite numbers is no lead
+    ok = isinstance(raw, list) and len(raw) == 3
+    ok = ok and all(not isinstance(v, bool) and _finite(v) for v in raw)
+    return tuple(float(v) for v in raw) if ok else None
 
 
 class HandInput:
@@ -184,6 +267,10 @@ class HandInput:
         self.progress = 0.0
         self.lag_s: float | None = None
         self.mode: str | None = None  # the hand mode wanted, the sender's own until one is set
+        # where the hand is heading as x, y, alpha, and whether the hand cam draws it
+        self.lead: tuple[float, float, float] | None = None
+        self.view_lead: bool | None = None
+        self._want_lead: bool | None = None
 
     def latest(self) -> Intent:
         while True:
@@ -195,12 +282,18 @@ class HandInput:
             if not (math.isfinite(msg["x"]) and math.isfinite(msg["y"])):
                 continue
             # an intent at all means a palm was there, older senders only send the intent
-            self.seen = msg.pop("seen", True)
-            self.calibrating = msg.pop("calibrating", False)
-            self.progress = msg.pop("progress", 0.0)
-            self.lag_s = msg.pop("lag_s", None)
-            self._heard(msg.pop("mode", None))
-            self._intent = Intent(**msg)
+            self.seen = msg.get("seen", True)
+            self.calibrating = msg.get("calibrating", False)
+            self.progress = msg.get("progress", 0.0)
+            self.lag_s = msg.get("lag_s")
+            self._heard(msg.get("mode"))
+            self.lead = _lead(msg.get("lead"))
+            view_lead = msg.get("view_lead")
+            self.view_lead = view_lead if isinstance(view_lead, bool) else None
+            if self._want_lead is not None and self.view_lead not in (None, self._want_lead):
+                self._tell(LEAD[self._want_lead])
+            # built by name, so a field a newer sender adds is never a crash here
+            self._intent = Intent(x=msg["x"], y=msg["y"], valid=msg["valid"], t_s=msg["t_s"])
 
     def _heard(self, mode: str | None) -> None:
         if self.mode is None:
@@ -219,6 +312,11 @@ class HandInput:
     def set_mode(self, mode: str) -> None:
         self.mode = mode
         self._tell(mode.encode())
+
+    def show_lead(self, on: bool) -> None:
+        # the hand cam's lead marker, display only, so it switches while armed too
+        self._want_lead = on
+        self._tell(LEAD[on])
 
     def close(self) -> None:
         self.sock.close()

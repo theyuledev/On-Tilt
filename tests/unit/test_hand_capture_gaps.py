@@ -1,8 +1,10 @@
+import copy
 import math
 
 import pytest
 
-from src.inputs.hand import HandIntent
+from src.inputs.hand import SKIP, HandIntent
+from src.inputs.hand_process import tracker
 from src.io.settings import load
 
 pytestmark = pytest.mark.unit
@@ -60,38 +62,50 @@ def test_recentre_after_a_long_capture_pause_still_sets_neutral_immediately():
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
-def test_nonfinite_capture_stamp_is_invalid_without_poisoning_the_next_pose(bad):
+def test_nonfinite_capture_stamp_is_skipped_without_poisoning_the_next_pose(bad):
+    # run() drops such a picture before the model; the hand skips it too if one gets through
     hand, before = ready_hand()
-    out = hand.update((-25.0, 25.0), bad)
-    assert not out.valid and (out.x, out.y) == (0.0, 0.0)
-    assert math.isfinite(out.t_s)
+    state = copy.deepcopy(hand.__dict__)
+    assert hand.update((-25.0, 25.0), bad) is SKIP
+    assert hand.__dict__ == state
     recovered = hand.update((15.0, 0.0), 2.1)
     assert recovered.valid and recovered.x == pytest.approx(before.x, abs=1e-5)
     assert recovered.y == 0.0
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
-def test_bad_first_capture_stamp_does_not_begin_neutral_calibration(bad):
+def test_bad_first_capture_stamp_is_skipped_and_does_not_begin_neutral_calibration(bad):
     hand = HandIntent(load()["input"], stale_s=0.25)
-    out = hand.update((0.0, 0.0), bad)
-    assert not out.valid and math.isfinite(out.t_s)
+    assert hand.update((0.0, 0.0), bad) is SKIP
     assert not hand.seen and not hand.calibrating and hand.progress == 0.0
     assert not hand.update((0.0, 0.0), 1.0).valid
     assert hand.calibrating and hand.progress == 0.0
 
 
-def test_old_constructors_use_the_existing_neutral_window_for_capture_gaps():
+def test_no_gap_rule_unless_given_and_the_hand_process_passes_stale_intent_s():
+    # a pause longer than stale_intent_s is a lost hand only when the gap is passed in
+    cfg = load()
+    stale_s = cfg["rig"]["stale_intent_s"]
+    assert tracker(cfg).stale_s == stale_s
     hand, before = ready_hand(stale_s=None)
-    out = hand.update((15.0, 0.0), 2.5)
+    out = hand.update((15.0, 0.0), 2.0 + 2 * stale_s)
     assert out.valid and out.x == pytest.approx(before.x, abs=1e-5)
+    hand, before = ready_hand(stale_s=stale_s)
+    out = hand.update((15.0, 0.0), 2.0 + 2 * stale_s)
+    assert out.valid and (out.x, out.y) == (0.0, 0.0)
 
 
 def test_a_mode_switch_reads_like_a_hand_built_in_the_new_mode():
     tilt = {**load()["input"], "hand_mode": "tilt"}
     hand = HandIntent(tilt)
+    rolled = (math.sin(math.radians(15)), 0.0, -math.cos(math.radians(15)))
     for i in range(3):
-        hand.update((15.0, 0.0), i / 30)
+        hand.update(hand.tilt(rolled, i / 30), i / 30)
+    assert hand.palm.sign == hand.tilt_sign == 1.0
+    assert hand.angles == pytest.approx((15.0, 0.0))
     hand.set_mode("palm")
+    # the palm's sign goes with the mode, a later tilt mode picks it afresh
+    assert hand.palm.sign is None and hand.tilt_sign is None and hand.angles is None
     fresh = HandIntent({**tilt, "hand_mode": "palm"})
     times = [(2 + i) / 30 for i in range(45)]
 

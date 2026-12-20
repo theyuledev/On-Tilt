@@ -13,11 +13,13 @@ from src.contracts import Intent
 from src.inputs import hand_process
 from src.inputs.hand import PALM, HandInput, HandIntent, palm_center, send_intent
 from src.io.camera import CameraSource
-from src.io.settings import load
+from src.io.settings import BASE, load
 
 pytestmark = pytest.mark.unit
 
+# the checked in hand settings, with the ones these tests lean on spelled out
 CFG = {
+    **load(local=BASE)["input"],
     "hand_span": 0.25,
     "hand_tilt_span_deg": 25.0,
     "neutral_s": 1.0,

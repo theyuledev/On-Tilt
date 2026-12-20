@@ -5,6 +5,7 @@ const keymap = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowD
 let pending = {};
 let ws, cfg, maze, lastT, lastSeen, handWasSeen = false;
 let armedNow = false;
+let leadView = true;  // the hand cam's lead marker, as the hand process last said
 const $ = id => document.getElementById(id);
 const cam = $("cam"), nocam = $("nocam"), ctx = $("race").getContext("2d");
 const padCtx = $("pad").getContext("2d");
@@ -18,6 +19,7 @@ const typing = e => e.target.tagName === "INPUT" || e.target.tagName === "TEXTAR
 if (watch) {
   // a projector tab must never overwrite the player's keys
   $("arm").disabled = $("kill").disabled = $("racebtn").disabled = true;
+  $("handlead").disabled = true;
 } else {
   // a focused button clicks on enter or space keyup, so space after a kill could re-arm
   const clickKeys = new Set(["Space", "Enter", "NumpadEnter"]);
@@ -38,6 +40,7 @@ if (watch) {
   $("kill").onclick = e => { pending.kill = true; e.currentTarget.blur(); };
   $("restart").onclick = e => { fetch("/restart", { method: "POST" }); e.currentTarget.blur(); };
   $("racebtn").onclick = e => { pending.race = raceCmd(); e.currentTarget.blur(); };
+  $("handlead").onclick = e => { pending.hand_lead_view = !leadView; e.currentTarget.blur(); };
   wireChoices();
 }
 cam.onload = () => { cam.hidden = false; nocam.hidden = true; outline(); nextCam(); };
@@ -119,6 +122,9 @@ function lights(s) {
 
 function show(s) {
   armedNow = !!s.armed;
+  // display only, so it stays live while armed; unknown until a hand process says
+  leadView = s.hand_lead_view !== false;
+  $("handlead").setAttribute("aria-pressed", String(leadView));
   // HAND LOST only when a hand that was steering this arm drops out
   if (!s.armed) handWasSeen = false; else if (s.hand_seen) handWasSeen = true;
   banner(s, true, s.armed && handWasSeen && !s.hand_seen);

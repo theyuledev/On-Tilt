@@ -1,30 +1,99 @@
 import math
+from dataclasses import dataclass
+from enum import Enum
 
 import numpy as np
 
-PALM = (0, 5, 9, 13, 17)
+PALM = (0, 5, 9, 13, 17)  # wrist + the base of each finger
 
 
-def palm_center(landmarks) -> tuple[float, float]:
+class Skip(Enum):
+    SKIP = "skip"
+
+
+# a hand is there but this reading is broken: it changes nothing and sends nothing
+SKIP = Skip.SKIP
+
+
+def _short(landmarks) -> bool:
+    return landmarks is None or len(landmarks) <= max(PALM)
+
+
+def palm_center(landmarks) -> tuple[float, float] | Skip:
+    if _short(landmarks):
+        return SKIP
     xs = [landmarks[i].x for i in PALM]
     ys = [landmarks[i].y for i in PALM]
-    return sum(xs) / len(xs), sum(ys) / len(ys)
+    x, y = sum(xs) / len(xs), sum(ys) / len(ys)
+    return (x, y) if math.isfinite(x) and math.isfinite(y) else SKIP
 
 
-def palm_angles(world) -> tuple[float, float] | None:
-    """Roll and pitch of the plane through the wrist and four finger bases."""
-    points = np.array([[world[i].x, world[i].y, world[i].z] for i in PALM], dtype=float)
-    if not np.isfinite(points).all():
-        return None
-    centered = points - points.mean(axis=0)
-    if np.linalg.matrix_rank(centered) < 2:
-        return None
-    _, _, axes = np.linalg.svd(centered, full_matrices=False)
-    normal = axes[-1]
-    # Both hands share the normal that points toward the camera.
-    if normal[2] > 0:
-        normal = -normal
-    return (
-        math.degrees(math.atan2(normal[0], -normal[2])),
-        math.degrees(math.atan2(normal[1], -normal[2])),
-    )
+def palm_normal(world, min_spread: float | None) -> tuple[float, float, float] | Skip:
+    """Unit normal of the plane through the wrist and four finger bases, turned by the palm's
+    winding, never towards the camera. min_spread None skips only a palm with no plane at all."""
+    if _short(world):
+        return SKIP
+    pts = np.array([[world[i].x, world[i].y, world[i].z] for i in PALM], dtype=float)
+    if not np.isfinite(pts).all():
+        return SKIP
+    centred = pts - pts.mean(axis=0)
+    _, spread, axes = np.linalg.svd(centred, full_matrices=False)
+    # the same cut matrix_rank uses, so float dust on a line still counts as a line
+    flat = spread[1] <= spread[0] * max(centred.shape) * np.finfo(float).eps
+    # seen from the back the knuckles can squash onto a line (mediapipe#5156)
+    if flat or (min_spread is not None and spread[1] < min_spread * spread[0]):
+        return SKIP
+    p = dict(zip(PALM, pts, strict=True))
+    winding = np.cross(p[5] - p[17], p[9] - p[0])
+    along = float(np.dot(axes[-1], winding))
+    if along == 0 or not math.isfinite(along):
+        return SKIP
+    n = axes[-1] if along > 0 else -axes[-1]
+    return float(n[0]), float(n[1]), float(n[2])
+
+
+def _angles(n: tuple[float, float, float], s: float) -> tuple[float, float]:
+    # roll about the image y axis, pitch about x, 0, 0 with the palm square to the camera
+    nx, ny, nz = n
+    return math.degrees(math.atan2(s * nx, -s * nz)), math.degrees(math.atan2(s * ny, -s * nz))
+
+
+def palm_angles(world, min_spread: float | None = None) -> tuple[float, float] | Skip:
+    """Roll and pitch in degrees from one picture alone, the normal turned to face the camera."""
+    n = palm_normal(world, min_spread)
+    if n is SKIP:
+        return SKIP
+    return _angles(n, -1.0 if n[2] > 0 else 1.0)
+
+
+@dataclass
+class PalmTilt:
+    """Roll and pitch with the normal's sign picked once per appearance, so turning the palm past
+    edge on reads as no hand instead of a full tilt the wrong way."""
+
+    face_cone_deg: float
+    max_turn_deg: float
+    sign: float | None = None
+
+    @classmethod
+    def from_cfg(cls, cfg: dict) -> "PalmTilt":
+        return cls(cfg["hand_face_cone_deg"], cfg["hand_max_turn_deg"])
+
+    def reset(self) -> None:
+        self.sign = None
+
+    def read(self, normal) -> tuple[float, float] | Skip | None:
+        n = np.asarray(normal, dtype=float)
+        size = float(np.linalg.norm(n)) if n.shape == (3,) else 0.0
+        if not (size > 0 and math.isfinite(size)):
+            return SKIP
+        n = tuple(float(v) for v in n / size)
+        if self.sign is None:
+            # only a palm square enough to the camera says which side faces it
+            if math.degrees(math.acos(min(1.0, abs(n[2])))) > self.face_cone_deg:
+                return SKIP
+            self.sign = -1.0 if n[2] > 0 else 1.0
+        facing = max(-1.0, min(1.0, -self.sign * n[2]))
+        if math.degrees(math.acos(facing)) > self.max_turn_deg:
+            return None
+        return _angles(n, self.sign)

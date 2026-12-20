@@ -1,8 +1,9 @@
+import copy
 import math
 
 import pytest
 
-from src.inputs.hand import HandIntent
+from src.inputs.hand import SKIP, HandIntent
 from src.io.settings import load
 
 pytestmark = pytest.mark.unit
@@ -38,8 +39,10 @@ def test_bad_pose_never_becomes_a_full_tilt_and_a_good_pose_recovers(hand, axis,
     at = list(reading(hand, 0.3, -0.2))
     t, _ = hold(hand, tuple(at), 1.0)
     at[axis] = bad
-    lost = hand.update(tuple(at), t + DT)
-    assert not lost.valid and (lost.x, lost.y) == (0.0, 0.0)
+    before = copy.deepcopy(hand.__dict__)
+    # nothing is sent for it and nothing changes, the app holds the last intent meanwhile
+    assert hand.update(tuple(at), t + DT) is SKIP
+    assert hand.__dict__ == before
     t, recovered = hold(hand, reading(hand, 0.3, -0.2), t + DT)
     assert all(i.valid and math.isfinite(i.x + i.y) for i in recovered)
     assert (recovered[-1].x, recovered[-1].y) == pytest.approx((0.3, 0.2), abs=0.01)
