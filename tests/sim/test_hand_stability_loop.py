@@ -18,7 +18,7 @@ def run(spike=False):
     inp = cfg["input"]
     span = inp["hand_tilt_span_deg"]
     hand = HandIntent(inp)
-    prediction = HandPredictor()
+    prediction = HandPredictor.from_cfg(inp)  # as run() builds it
     feed = SimpleNamespace(seen=True, calibrating=False, progress=1.0)
     intent = Intent(0.0, 0.0, False, 0.0)
     feed.latest = lambda: intent
@@ -33,7 +33,7 @@ def run(spike=False):
             if spike and frame == 75:
                 at = (-span, span)
             measured = hand.update(at, frame / 30, recentre=frame == 0)
-            intent = prediction.update(measured, now, recentre=frame == 0)
+            intent = prediction.update(measured, now, recentre=frame == 0, ramping=hand.ramping)
             frame += 1
         records.append(loop.tick(now, 0.01))
     return cfg, records
