@@ -116,7 +116,8 @@ class LeadMarker:
             if off or broken:
                 return None
         self.samples.append(measured)
-        if len(self.samples) < SLOPE_MIN:
+        # a slope over a part filled window is mostly noise, a still hand would flash it
+        if len(self.samples) < self.samples.maxlen:
             return None
         v = self._speed(t)
         if v is None:
