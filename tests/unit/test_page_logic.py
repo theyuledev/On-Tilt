@@ -111,3 +111,48 @@ def test_stop_states_win_in_order_and_watch_still_sees_them():
         ("put the ball on the plate", ""),
         ("hold still... locking neutral", "warn"),
     ]
+
+
+PAD = """
+const fs = require("fs"), vm = require("vm");
+const calls = [];
+// a canvas that writes down every call and every setting it gets
+const ctx = new Proxy({}, {
+  get: (t, k) => (k in t ? t[k] : (...a) => { calls.push([k, ...a]); }),
+  set: (t, k, v) => { t[k] = v; calls.push([k, v]); return true; },
+});
+const box = {};
+vm.createContext(box);
+for (const f of process.argv.slice(1)) vm.runInContext(fs.readFileSync(f, "utf8"), box);
+const cases = JSON.parse(fs.readFileSync(0, "utf8"));
+const drawn = s => { calls.length = 0; box.padLead(ctx, s); return [...calls]; };
+console.log(JSON.stringify(cases.map(drawn)));
+"""
+
+
+def pad_lead(*snaps):
+    out = subprocess.run(
+        ["node", "-e", PAD, str(STATIC / "race.js"), str(STATIC / "pad.js")],
+        input=json.dumps(snaps),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+def test_the_pad_draws_the_lead_only_when_there_is_one_and_keeps_it_on_the_pad():
+    still = {"intent": {"x": 0.2, "y": 0.1}}
+    none, faded, lead = pad_lead(
+        {**still, "hand_lead": None},
+        {**still, "hand_lead": [0.5, 0.1, 0]},
+        {"intent": {"x": 0.6, "y": 0.0}, "hand_lead": [1.0, 1.0, 0.5]},
+    )
+    assert none == [] and faded == []
+    # a corner tip is drawn on the rim, the way padDot keeps the dot on it
+    r = 2**-0.5
+    assert ["globalAlpha", 0.5] in lead
+    drawn = {c[0]: c[1:] for c in lead}
+    assert drawn["moveTo"] == [0.6, 0] and drawn["lineTo"] == pytest.approx([r, r])
+    assert drawn["arc"][:2] == pytest.approx([r, r]) and drawn["arc"][2] < 0.14
+    assert lead[0] == ["save"] and lead[-1] == ["restore"]

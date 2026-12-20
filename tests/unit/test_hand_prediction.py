@@ -7,6 +7,7 @@ import pytest
 from src.contracts import Intent
 from src.inputs.hand import HandIntent
 from src.inputs.prediction import HandPredictor
+from src.inputs.shaping import shape
 from src.io.settings import BASE, load
 
 pytestmark = pytest.mark.unit
@@ -198,3 +199,64 @@ def test_run_uses_capture_times_and_predicts_with_age_after_inference():
     assert sent[-1][0].x == pytest.approx(0.2 + min(0.04, Hand.cfg["hand_predict_s"]))
     assert [intent.t_s for intent, _ in sent] == readings
     assert all(flags["lag_s"] == pytest.approx(0.04) for _, flags in sent)
+
+
+INPUT = load(local=BASE)["input"]
+
+
+def ramp(predictor, xs, dt=1 / 30, lag=0.03, **kw):
+    return [predictor.update(sample(x, i * dt), i * dt + lag, **kw) for i, x in enumerate(xs)]
+
+
+def test_a_full_corner_stays_the_full_corner_tilt():
+    # the unit circle cap gave about 0.71 on each axis, a smaller tilt than either axis alone
+    corner = HandPredictor.from_cfg(INPUT)
+    for i, xy in enumerate([(0.6, 0.6), (0.8, 0.8), (1.0, 1.0)]):
+        out = corner.update(Intent(*xy, True, i / 30), i / 30 + 0.03)
+    assert (out.x, out.y) == (1.0, 1.0)
+    assert shape(out.x, out.y, INPUT) == shape(1.0, 1.0, INPUT)
+    assert shape(out.x, out.y, INPUT)[0] > shape(math.sqrt(0.5), math.sqrt(0.5), INPUT)[0]
+
+
+def test_hand_predict_s_zero_sends_the_measurement_as_it_is():
+    xs = [0.1 * i for i in range(6)]
+    outs = ramp(HandPredictor.from_cfg({**INPUT, "hand_predict_s": 0.0}), xs)
+    assert [o.x for o in outs] == xs
+
+
+def test_the_look_ahead_is_never_past_the_lag_a_capture_or_hand_predict_s():
+    cap = INPUT["hand_predict_s"]
+    for lag, dt in ((0.01, 1 / 30), (0.05, 1 / 30), (0.05, 1 / 60), (0.2, 1 / 15)):
+        out = ramp(HandPredictor.from_cfg(INPUT), [0.0, 0.1, 0.2], dt=dt, lag=lag)[-1]
+        ahead = (out.x - 0.2) / (0.1 / dt)
+        assert ahead == pytest.approx(min(lag, dt, cap))
+
+
+def test_no_prediction_while_easing_in_and_the_history_starts_over_after():
+    predictor = HandPredictor.from_cfg(INPUT)
+    eased = ramp(predictor, [0.0, 0.1, 0.2, 0.3], ramping=True)
+    assert [o.x for o in eased] == [0.0, 0.1, 0.2, 0.3] and not predictor.history
+    t0 = 4 / 30
+    after = [
+        predictor.update(sample(0.1 * (4 + i), t0 + i / 30), t0 + i / 30 + 0.03) for i in range(3)
+    ]
+    assert [o.x for o in after[:2]] == pytest.approx([0.4, 0.5]) and after[2].x > 0.6
+
+
+def test_a_gap_over_hand_predict_gap_s_starts_the_history_over():
+    gap = INPUT["hand_predict_gap_s"]
+    predictor = HandPredictor.from_cfg(INPUT)
+    ramp(predictor, [0.0, 0.1, 0.2])
+    resume = 2 / 30 + gap * 1.01
+    out = predictor.update(sample(0.3, resume), resume + 0.03)
+    assert out.x == 0.3 and len(predictor.history) == 1
+
+
+def test_a_stop_overshoots_by_at_most_one_step_and_the_next_capture_wins():
+    dt, lag = 1 / 30, 0.03
+    xs = [0.0, 0.1, 0.2, 0.3, 0.3, 0.3]
+    outs = ramp(HandPredictor.from_cfg(INPUT), xs, dt=dt, lag=lag)
+    horizon = min(lag, dt, INPUT["hand_predict_s"])
+    step = 0.1
+    assert outs[3].x - 0.3 <= step * horizon / dt + 1e-12
+    assert outs[4].x == 0.3 and outs[5].x == 0.3

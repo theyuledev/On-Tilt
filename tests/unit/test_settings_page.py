@@ -98,6 +98,9 @@ def test_an_armed_loop_takes_no_settings(page, loop):
         ("control.mode", "nope", "one of"),
         ("input.hand_mode", "fist", "one of"),
         ("game.maze", "no-such-maze", "does not load"),
+        ("input.lead_frames", 1, "at least 2"),
+        ("input.hand_median_n", 0, "above 0"),
+        ("input.lead_fade_s", 0.0, "above 0"),
     ],
 )
 def test_a_bad_change_is_refused_whole_and_nothing_is_written(page, loop, path, value, why):
@@ -167,3 +170,8 @@ def test_restart_asks_the_app_to_leave_but_never_while_armed(page, loop):
     loop.safety = type(loop.safety)()
     assert page.post("/restart").json() == {"restarting": True}
     assert left == [True] and page.app.state.restart
+
+
+def test_a_hand_look_ahead_of_0_is_taken_since_it_means_off(page, loop):
+    assert page.post(URL, json={"input.hand_predict_s": 0.0}).status_code == 200
+    assert loop.cfg["input"]["hand_predict_s"] == 0.0

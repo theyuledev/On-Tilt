@@ -530,3 +530,20 @@ def test_plate_outline_is_marked_while_the_plate_is_not_found():
     assert show(snap())["plate"]["cls"] == ""
     assert show(snap(plate_lost=True))["plate"]["cls"] == "lost"
     assert show(snap(plate_lost=True), snap(plate_lost=False))["plate"]["cls"] == ""
+
+
+def test_the_hand_cam_lead_button_toggles_it_and_a_watch_tab_cannot():
+    steps = [OPEN, ("snap", snap(hand_lead_view=True)), ("click", "handlead"), ("frame", None)]
+    steps += [
+        ("snap", snap(hand_lead_view=False, armed=True)),
+        ("click", "handlead"),
+        ("frame", None),
+    ]
+    out = run(steps)
+    assert out["sent"][1:] == [
+        {"x": 0, "y": 0, "hand_lead_view": False},
+        {"x": 0, "y": 0, "hand_lead_view": True},
+    ]
+    assert out["page"]["handlead"]["attrs"]["aria-pressed"] == "false"
+    watched = run(steps, query="?watch")
+    assert watched["page"]["handlead"]["disabled"] and all(m == {} for m in watched["sent"])
