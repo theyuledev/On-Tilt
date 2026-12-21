@@ -218,3 +218,33 @@ def test_at_the_limit_a_palm_turned_just_past_edge_on_is_never_read_the_other_wa
         assert tilt.read(normal(right_side_down(flat, deg))) is SKIP and tilt.sign is None
     wide = PalmTilt(85.0, 85.0)
     assert wide.read(normal(right_side_down(flat, 95)))[0] == pytest.approx(-85.0)
+
+
+BAD_PALM = [("hand_median_n", v) for v in (0, -1, 3.0, "3", True, None)]
+BAD_PALM += [("hand_min_spread", v) for v in (-0.1, 1.0, "0.25", True, None, math.nan)]
+
+
+@pytest.mark.parametrize(("key", "bad"), BAD_PALM)
+def test_the_hand_process_will_not_start_with_a_median_or_spread_it_cannot_use(
+    monkeypatch, key, bad
+):
+    # a median of 0 would stop the hand on its first picture, 3.0 at start, and a spread that
+    # is not a number would skip every picture
+    cfg = load(local=BASE)
+    cfg["input"][key] = bad
+    monkeypatch.setattr(hand_process, "load", lambda: cfg)
+    monkeypatch.setattr(hand_process, "find_camera", camera_never)
+    with pytest.raises(SystemExit, match=key):
+        hand_process.main()
+
+
+@pytest.mark.parametrize("edge", [{}, {"hand_median_n": 1, "hand_min_spread": 0.0}])
+def test_the_hand_process_starts_with_the_checked_in_median_and_spread_and_their_edges(
+    monkeypatch, edge
+):
+    cfg = load(local=BASE)
+    cfg["input"].update(edge)
+    monkeypatch.setattr(hand_process, "load", lambda: cfg)
+    monkeypatch.setattr(hand_process, "find_camera", camera_never)
+    with pytest.raises(CameraReached):
+        hand_process.main()

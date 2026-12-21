@@ -60,6 +60,19 @@ def check_turns(inp: dict) -> None:
             )
 
 
+def check_palm(inp: dict) -> None:
+    # a hand edited median of 0 or 3.0 would stop the hand on its first picture or at start,
+    # and a spread that is not a number would skip every picture
+    n, spread = inp["hand_median_n"], inp["hand_min_spread"]
+    if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+        raise SystemExit(f"input.hand_median_n must be a whole number from 1, not {n!r}")
+    number = isinstance(spread, int | float) and not isinstance(spread, bool)
+    if not (number and 0 <= spread < 1):
+        raise SystemExit(
+            f"input.hand_min_spread must be a number from 0 to below 1, not {spread!r}"
+        )
+
+
 def tracker(cfg: dict) -> HandIntent:
     # a gap in captures longer than the app waits for an intent reads as a lost hand
     return HandIntent(cfg["input"], stale_s=cfg["rig"]["stale_intent_s"])
@@ -184,6 +197,7 @@ def main() -> None:
     # a bad setting stops here, not on the first frame
     reading_for(inp["hand_mode"], inp)
     check_turns(inp)
+    check_palm(inp)
     read = readings(inp)
     overhead = overhead_shape(cfg["rig"])
     cap = cv2.VideoCapture(find_camera(lambda s: s != overhead, "a webcam picture"))
