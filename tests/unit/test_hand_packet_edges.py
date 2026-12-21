@@ -254,9 +254,9 @@ def sane(intent: Intent) -> bool:
 ODD_VALUES = [
     None, True, False, 0, -0.0, 1, -1, 1.5, 1e308, -1e308, 10**400, "", "tilt", "palm",
     [], [1, 2, 3], {}, {"x": 1}, "NaN", 2**63, -(2**63),
-]
+]  # fmt: skip
 KEYS = ["x", "y", "valid", "t_s", "seen", "calibrating", "progress", "lag_s", "mode", "lead",
-        "view_lead"]
+        "view_lead"]  # fmt: skip
 
 
 def mangled(rng: random.Random) -> bytes:
