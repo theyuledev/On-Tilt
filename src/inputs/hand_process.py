@@ -1,7 +1,9 @@
 import math
 import socket
 import time
+from collections import Counter
 from functools import partial
+from statistics import median
 
 import cv2
 import mediapipe as mp
@@ -20,10 +22,10 @@ from src.inputs.hand import (
     send_intent,
 )
 from src.inputs.hand_view import JPEG_PERIOD_S, frame_jpg, publish
-from src.inputs.palm import TURN_LIMIT_DEG, TURNS
+from src.inputs.palm import TURN_LIMIT_DEG, TURNS, palm_spread
 from src.inputs.prediction import HandPredictor, LeadMarker
 from src.io.camera import WARMUP_READS, CameraSource, find_camera, overhead_shape
-from src.io.settings import ROOT, load
+from src.io.settings import ROOT, env, load
 
 MODEL = ROOT / "models" / "hand_landmarker.task"
 MODES = tuple(SPAN)
@@ -90,6 +92,62 @@ class _Fault:
         self.hit = True
 
 
+DEBUG_PERIOD_S = 1.0  # one debug line a second
+
+
+class HandDebug:
+    """HAND_DEBUG=1: a line a second to check the palm on the webcam, palm down against palm up.
+
+    The palm points' s1/s0 spread (min/median/max over the second; hand_min_spread skips below
+    it), what the pictures read as, the skips so far, the model's lag and the frame rate."""
+
+    def __init__(self, say=print):
+        self.say, self.shown, self.skips = say, None, 0
+        self._spread: float | None = None
+        self._clear()
+
+    def _clear(self) -> None:
+        self.spreads, self.kinds, self.lags, self.stamps = [], Counter(), [], []
+
+    def saw(self, result) -> None:
+        # the spread of the hand in this picture, before it is read; a result it can't read
+        # just leaves this picture's spread out of the line
+        try:
+            marks = result.hand_world_landmarks
+            self._spread = palm_spread(marks[0]) if marks else None
+        except Exception:
+            self._spread = None
+
+    def __call__(self, t: float, kind: str, now: float) -> None:
+        spread, self._spread = self._spread, None
+        if spread is not None:
+            self.spreads.append(spread)
+        self.kinds[kind] += 1
+        self.skips += kind == "skip"
+        self.lags.append(now - t)
+        self.stamps.append(t)
+        if self.shown is None:
+            self.shown = now
+        if now - self.shown < DEBUG_PERIOD_S:
+            return
+        self.shown = now
+        sp = self.spreads
+        span = f"min {min(sp):.2f} med {median(sp):.2f} max {max(sp):.2f}" if sp else "-"
+        took = self.stamps[-1] - self.stamps[0]
+        fps = f"{(len(self.stamps) - 1) / took:.1f}" if took > 0 else "-"
+        k = self.kinds
+        self.say(
+            f"hand debug: s1/s0 {span} | read {k['read']} skip {k['skip']} none {k['none']}"
+            f" | skips so far {self.skips} | lag {1000 * median(self.lags):.0f} ms | {fps} fps"
+        )
+        self._clear()
+
+
+def debug_from_env() -> HandDebug | None:
+    # HAND_DEBUG=1 in the shell or .env turns the debug line on, it is off otherwise
+    return HandDebug() if env("HAND_DEBUG") == "1" else None
+
+
 def _fresh(t: float, last_t: float | None, last_ms: int | None) -> bool:
     # mediapipe refuses a stamp at or before the last one, in whole ms, and raises
     if not math.isfinite(t):
@@ -105,6 +163,7 @@ def run(
     heard=lambda: (),
     clock=time.monotonic,
     show=lambda img, intent, label, lead: None,
+    debug=None,
 ) -> None:
     """Runs the model on the newest frame; frames that queued up while it ran are dropped.
 
@@ -116,6 +175,7 @@ def run(
     model, view = _Fault("hand model failed, picture skipped"), _Fault("hand view off")
     # the prediction and the lead switch off for good on an error, the measured intent goes out
     predict, leads = _Fault("hand prediction off"), _Fault("lead off")
+    debugged = _Fault("hand debug off")
     predictor, marker = HandPredictor.from_cfg(cfg), None
     try:
         marker = LeadMarker(cfg)
@@ -154,6 +214,11 @@ def run(
             if reading is not SKIP:
                 out = hand.update(reading, t, recentre)
         now = clock()
+        if debug is not None and not debugged.hit:
+            try:
+                debug(t, "skip" if out is SKIP else "none" if label is None else "read", now)
+            except Exception as e:
+                debugged(e)
         if out is not SKIP:
             used, recentre = recentre, False
             sent, lead = out, None
@@ -205,6 +270,7 @@ def main() -> None:
     if not any(cap.read()[0] for _ in range(WARMUP_READS)):
         raise RuntimeError("webcam sends no frames")
     hand = tracker(cfg)
+    debug = debug_from_env()
     last = []
     landmarker = vision.HandLandmarker.create_from_options(
         vision.HandLandmarkerOptions(
@@ -221,6 +287,8 @@ def main() -> None:
             mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(t * 1000)
         )
         last[:] = [result]
+        if debug is not None:
+            debug.saw(result)
         return read[hand.mode](result) if result.hand_landmarks else None
 
     def view(img, intent, label, lead):
@@ -243,6 +311,7 @@ def main() -> None:
             partial(send_intent, sock, port=inp["hand_port"]),
             partial(asked, sock),
             show=view,
+            debug=debug,
         )
     except KeyboardInterrupt:
         pass

@@ -32,18 +32,34 @@ def palm_center(landmarks) -> tuple[float, float] | Skip:
     return (x, y) if math.isfinite(x) and math.isfinite(y) else SKIP
 
 
+def _fit(world):
+    # the palm points, the spread along each axis of their plane fit, and the axes
+    if _short(world):
+        return None
+    pts = np.array([[world[i].x, world[i].y, world[i].z] for i in PALM], dtype=float)
+    if not np.isfinite(pts).all():
+        return None
+    _, spread, axes = np.linalg.svd(pts - pts.mean(axis=0), full_matrices=False)
+    return pts, spread, axes
+
+
+def palm_spread(world) -> float | None:
+    """s1/s0 of the palm points: near 0 when the finger bases squash onto a line."""
+    fit = _fit(world)
+    if fit is None or not fit[1][0] > 0:
+        return None
+    return float(fit[1][1] / fit[1][0])
+
+
 def palm_normal(world, min_spread: float | None) -> tuple[float, float, float] | Skip:
     """Unit normal of the plane through the wrist and four finger bases, turned by the palm's
     winding, never towards the camera. min_spread None skips only a palm with no plane at all."""
-    if _short(world):
+    fit = _fit(world)
+    if fit is None:
         return SKIP
-    pts = np.array([[world[i].x, world[i].y, world[i].z] for i in PALM], dtype=float)
-    if not np.isfinite(pts).all():
-        return SKIP
-    centred = pts - pts.mean(axis=0)
-    _, spread, axes = np.linalg.svd(centred, full_matrices=False)
+    pts, spread, axes = fit
     # the same cut matrix_rank uses, so float dust on a line still counts as a line
-    flat = spread[1] <= spread[0] * max(centred.shape) * np.finfo(float).eps
+    flat = spread[1] <= spread[0] * max(pts.shape) * np.finfo(float).eps
     # seen from the back the knuckles can squash onto a line (mediapipe#5156)
     if flat or (min_spread is not None and spread[1] < min_spread * spread[0]):
         return SKIP

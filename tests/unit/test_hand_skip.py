@@ -8,6 +8,7 @@ import pytest
 from src.inputs import hand_process
 from src.inputs.hand import SKIP, HandIntent
 from src.inputs.hand_view import JPEG_PERIOD_S, frame_jpg, publish
+from src.inputs.palm import palm_spread
 from src.io.settings import BASE, load
 from tests.unit.test_hand import CFG
 from tests.unit.test_hand_angles import FLAT, right_side_down, world
@@ -266,3 +267,62 @@ def test_a_reading_too_big_for_the_filter_is_skipped_never_a_full_tilt():
     assert hand._euro == (None, None) and not hand._readings
     after = hand.update((0.5, 0.5), t + 2 * DT)
     assert after.valid and (after.x, after.y) == (0.0, 0.0)
+
+
+def debugged(debug, pictures):
+    """The hand process as main() runs it with a debug line: the intents sent."""
+    hand = HandIntent({**INPUT, "hand_mode": "tilt"}, stale_s=RIG["stale_intent_s"])
+    read = hand_process.readings(INPUT)
+    sent, stamp = [], [0.0]
+
+    def model(res, t):
+        stamp[0] = t
+        if debug is not None:
+            debug.saw(res)
+        return read[hand.mode](res) if res.hand_landmarks else None
+
+    hand_process.run(
+        Frames(SimpleNamespace(image=res, t_s=t) for t, res in pictures),
+        model,
+        hand,
+        lambda intent, **flags: sent.append(intent),
+        clock=lambda: stamp[0] + 0.03,
+        debug=debug,
+    )
+    return sent
+
+
+NONE = SimpleNamespace(hand_landmarks=[], hand_world_landmarks=[])
+# 2.1 s at 30 fps: a hand, a run of broken palms, and a few pictures with no hand
+MIXED = [
+    (i * DT, NONE if 50 <= i < 55 else result(i, "tilt", broken=20 <= i < 26)) for i in range(63)
+]
+
+
+def test_hand_debug_prints_a_line_a_second_only_when_asked(monkeypatch, capsys):
+    monkeypatch.delenv("HAND_DEBUG", raising=False)
+    assert hand_process.debug_from_env() is None
+    quiet = debugged(None, MIXED)
+    assert "hand debug" not in capsys.readouterr().out
+    monkeypatch.setenv("HAND_DEBUG", "1")
+    debug = hand_process.debug_from_env()
+    assert debug is not None
+    # the line is display only: the same intents go out with it on
+    assert debugged(debug, MIXED) == quiet
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("hand debug")]
+    assert len(lines) == 2
+    assert "read 25 skip 6 none 0" in lines[0] and "skips so far 6" in lines[0]
+    assert "skip 0 none 5" in lines[1] and "skips so far 6" in lines[1]
+    assert "lag 30 ms" in lines[0] and "30.0 fps" in lines[0]
+    spread = palm_spread(world(FLAT))
+    assert f"s1/s0 min {spread:.2f}" in lines[0]
+
+
+def test_a_broken_debug_line_says_so_once_and_the_hand_steers_on(capsys):
+    class Broken(hand_process.HandDebug):
+        def __call__(self, *a):
+            raise ZeroDivisionError("debug")
+
+    quiet = debugged(None, MIXED)
+    assert debugged(Broken(), MIXED) == quiet
+    assert capsys.readouterr().out == "hand debug off: ZeroDivisionError('debug')\n"
