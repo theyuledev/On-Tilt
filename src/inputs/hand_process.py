@@ -102,6 +102,7 @@ class HandDebug:
 
     def __init__(self, say=print):
         self.say, self.shown, self.skips = say, None, 0
+        self.on = True  # off for good after its first error, and then it costs nothing
         self._spread: float | None = None
         self._clear()
 
@@ -111,6 +112,8 @@ class HandDebug:
     def saw(self, result) -> None:
         # the spread of the hand in this picture, before it is read; a result it can't read
         # just leaves this picture's spread out of the line
+        if not self.on:
+            return
         try:
             marks = result.hand_world_landmarks
             self._spread = palm_spread(marks[0]) if marks else None
@@ -118,6 +121,16 @@ class HandDebug:
             self._spread = None
 
     def __call__(self, t: float, kind: str, now: float) -> None:
+        if not self.on:
+            return
+        try:
+            self._count(t, kind, now)
+        except Exception as e:
+            # display only: the intents never notice
+            self.on = False
+            print(f"hand debug off: {e!r}")
+
+    def _count(self, t: float, kind: str, now: float) -> None:
         spread, self._spread = self._spread, None
         if spread is not None:
             self.spreads.append(spread)

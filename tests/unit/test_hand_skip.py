@@ -300,7 +300,7 @@ MIXED = [
 
 
 def test_hand_debug_prints_a_line_a_second_only_when_asked(monkeypatch, capsys):
-    monkeypatch.delenv("HAND_DEBUG", raising=False)
+    monkeypatch.setenv("HAND_DEBUG", "0")  # set, so a line in .env can't turn it on
     assert hand_process.debug_from_env() is None
     quiet = debugged(None, MIXED)
     assert "hand debug" not in capsys.readouterr().out
@@ -326,3 +326,19 @@ def test_a_broken_debug_line_says_so_once_and_the_hand_steers_on(capsys):
     quiet = debugged(None, MIXED)
     assert debugged(Broken(), MIXED) == quiet
     assert capsys.readouterr().out == "hand debug off: ZeroDivisionError('debug')\n"
+
+
+def test_a_debug_line_that_cannot_print_switches_itself_off_and_stops_its_work(monkeypatch, capsys):
+    fits = []
+    real = hand_process.palm_spread
+    monkeypatch.setattr(hand_process, "palm_spread", lambda w: fits.append(1) or real(w))
+
+    def full(line):
+        raise OSError("stdout gone")
+
+    debug = hand_process.HandDebug(say=full)
+    quiet = debugged(None, MIXED)
+    assert debugged(debug, MIXED) == quiet
+    assert capsys.readouterr().out == "hand debug off: OSError('stdout gone')\n"
+    # the first line was due a second in, after that no picture pays for the fit
+    assert not debug.on and len(fits) == 31
