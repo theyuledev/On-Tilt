@@ -387,11 +387,6 @@ def test_odd_lead_view_values_from_the_hand_process_read_as_unknown(link):  # no
         assert received(hand_in, sender, lead=lead, view_lead=False) == (None, False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="hand_process.run builds LeadMarker outside the lead's fault guard, so a lead "
-    "setting it cannot take (lead_frames = 5.0 in a hand edited local file) stops the hand",
-)
 def test_a_lead_that_cannot_be_built_switches_itself_off_and_the_hand_steers_on(capsys):
     plain = [i for i, _ in sweep(INPUT)]
     sent = sweep({**INPUT, "lead_frames": 5.0})

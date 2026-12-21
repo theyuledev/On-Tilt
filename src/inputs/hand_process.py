@@ -103,7 +103,11 @@ def run(
     model, view = _Fault("hand model failed, picture skipped"), _Fault("hand view off")
     # the prediction and the lead switch off for good on an error, the measured intent goes out
     predict, leads = _Fault("hand prediction off"), _Fault("lead off")
-    predictor, marker = HandPredictor.from_cfg(cfg), LeadMarker(cfg)
+    predictor, marker = HandPredictor.from_cfg(cfg), None
+    try:
+        marker = LeadMarker(cfg)
+    except Exception as e:
+        leads(e)  # a lead setting it cannot take: the lead stays off, the hand steers on
     view_lead, recentre = cfg["hand_view_lead"], False
     last_t = last_ms = None
     sent, lead = Intent(0.0, 0.0, False, 0.0), None
