@@ -212,7 +212,7 @@ def test_a_one_frame_spike_is_voted_out_and_a_ramp_comes_one_frame_later():
     assert voted == pytest.approx([0.0, *plain[:-1]], abs=1e-6)
 
 
-def test_a_gap_in_captures_resets_the_filter_the_median_and_the_sign_then_eases_in():
+def test_a_gap_in_captures_resets_the_filter_and_median_keeps_the_neutral_side_eases_in():
     hand = HandIntent(INPUT, stale_s=RIG["stale_intent_s"])
     t = 0.0
     tilted = palm_normal_at(20)
@@ -223,7 +223,7 @@ def test_a_gap_in_captures_resets_the_filter_the_median_and_the_sign_then_eases_
         out = hand.update(hand.tilt(tilted, t), t)
         t += DT
     assert out.valid and out.x > 0 and hand.palm.sign is not None
-    # 55 degrees reads on while the sign is held, but after a gap it must be picked afresh
+    # 55 degrees reads on while the sign is held, and after a gap too, on the neutral's side
     assert copy.deepcopy(hand).tilt(palm_normal_at(55), t) == pytest.approx((55.0, 0.0))
     t += RIG["stale_intent_s"] + DT
     before = copy.deepcopy(hand.__dict__)

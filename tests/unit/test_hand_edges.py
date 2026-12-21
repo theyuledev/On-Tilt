@@ -78,7 +78,7 @@ STEERING = ((seen(FLAT), 40), (seen(right_side_down(FLAT, 10)), 20))
 
 
 @pytest.mark.parametrize("skips", [5, 12], ids=["under stale", "past stale"])
-def test_a_skip_run_past_stale_restarts_the_sign_and_eases_in_under_it_reads_on(skips):
+def test_a_skip_run_past_stale_eases_in_on_the_neutral_side_under_it_reads_on(skips):
     steep = seen(right_side_down(FLAT, 55))
     pictures, starts = timeline(*STEERING, (broken(), skips), (steep, 1), (steep, 1))
     sent, hand = play(pictures)
