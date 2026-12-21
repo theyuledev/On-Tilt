@@ -288,6 +288,7 @@ class HandInput:
         # a stamp further ahead than ahead_s would stay fresh for ever; None takes any stamp
         self.clock, self.ahead_s = clock, ahead_s
         self.dropped = 0
+        self._tell_failed = False
         self._intent = Intent(x=0.0, y=0.0, valid=False, t_s=0.0)
         self._peer = None
         self.seen = self.calibrating = False
@@ -327,7 +328,8 @@ class HandInput:
     def _parse(self, data: bytes) -> dict | None:
         """The packet when the whole of it is good, else None and it counts as dropped."""
         try:
-            msg = json.loads(data)
+            # utf-8 only: json.loads would guess utf-16 or 32 from the bytes and take it
+            msg = json.loads(data.decode("utf-8"))
             if not isinstance(msg, dict):
                 why = "not a json object"
             elif missing := [k for k in ("x", "y", "valid", "t_s") if k not in msg]:
@@ -361,8 +363,15 @@ class HandInput:
             self._tell(self.mode.encode())
 
     def _tell(self, data: bytes) -> None:
-        if self._peer is not None:
+        if self._peer is None:
+            return
+        try:
             self.sock.sendto(data, self._peer)
+        except OSError as e:
+            # a full send buffer or a gone peer: the next packet asks again, the loop goes on
+            if not self._tell_failed:
+                print(f"hand message not sent: {e!r}")
+            self._tell_failed = True
 
     def recentre(self) -> None:
         self._tell(RECENTRE)

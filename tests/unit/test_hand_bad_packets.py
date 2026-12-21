@@ -1,3 +1,4 @@
+import errno
 import json
 import select
 import socket
@@ -50,6 +51,9 @@ BAD = {
     "mode a number": packet(mode=5),
     "mode unknown": packet(mode="fist"),
     "stamped past ahead_s": packet(t_s=NOW + AHEAD_S + 0.01),
+    # whole json, just not utf-8, which json.loads alone would guess and take
+    "utf-16": packet().decode().encode("utf-16"),
+    "utf-32": packet().decode().encode("utf-32"),
 }
 
 
@@ -68,6 +72,7 @@ def arrived(hand_in, t_s):
     for _ in range(200):
         if hand_in.latest().t_s == t_s:
             return hand_in.latest()
+        select.select([hand_in.sock], [], [], 0.01)
     raise AssertionError(f"no packet stamped {t_s}")
 
 
@@ -165,10 +170,12 @@ def test_a_stamp_ahead_of_the_clock_is_kept_only_within_ahead_s(link):
 def test_with_no_ahead_s_any_stamp_is_taken():
     hand_in = HandInput(0)
     sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sender.sendto(packet(t_s=1e9), ("127.0.0.1", hand_in.port))
-    assert arrived(hand_in, 1e9).valid and hand_in.dropped == 0
-    sender.close()
-    hand_in.close()
+    try:
+        sender.sendto(packet(t_s=1e9), ("127.0.0.1", hand_in.port))
+        assert arrived(hand_in, 1e9).valid and hand_in.dropped == 0
+    finally:
+        sender.close()
+        hand_in.close()
 
 
 def test_the_app_drops_hand_stamps_further_ahead_than_the_stale_window(monkeypatch):
@@ -200,3 +207,62 @@ def test_nesting_too_deep_for_the_parser_is_dropped_too():
     hand_in = HandInput(0)
     assert hand_in._parse(b"[" * 20000) is None and hand_in.dropped == 1
     hand_in.close()
+
+
+class NoSend:
+    """The app's socket with a send buffer that is always full."""
+
+    def __init__(self, sock):
+        self.real = sock
+
+    def recvfrom(self, n):
+        return self.real.recvfrom(n)
+
+    def sendto(self, data, peer):
+        raise OSError(errno.ENOBUFS, "No buffer space available")
+
+    def fileno(self):
+        return self.real.fileno()
+
+    def close(self):
+        self.real.close()
+
+
+def test_a_message_the_app_cannot_send_never_stops_latest(link, capsys):
+    hand_in, good, _ = link
+    hand_in.sock = NoSend(hand_in.sock)
+    send_intent(good, Intent(0.3, -0.2, True, NOW - 0.2), hand_in.port, view_lead=True, **GOOD)
+    arrived(hand_in, NOW - 0.2)
+    # each of these makes latest() or the page answer the hand process
+    hand_in.set_mode("palm")
+    hand_in.show_lead(False)
+    hand_in.recentre()
+    send_intent(good, Intent(0.1, 0.0, True, NOW - 0.1), hand_in.port, view_lead=True, **GOOD)
+    assert arrived(hand_in, NOW - 0.1) == Intent(0.1, 0.0, True, NOW - 0.1)
+    assert hand_in.mode == "palm" and hand_in.dropped == 0
+    out = capsys.readouterr().out
+    assert out.count("hand message not sent") == 1 and "No buffer space" in out
+
+
+def test_a_stamp_just_inside_ahead_s_holds_the_loop_stale_intent_s_past_it_then_keys():
+    cfg = load()
+    stale_s = cfg["rig"]["stale_intent_s"]
+    hand_in = HandInput(0, clock=lambda: NOW, ahead_s=stale_s)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        loop = Loop(cfg, hand_in)
+        t_s = NOW + stale_s - 0.01  # just inside: it lands at NOW
+        sender.sendto(packet(t_s=t_s), ("127.0.0.1", hand_in.port))
+        arrived(hand_in, t_s)
+
+        def tick(now):
+            loop.keys._intent = Intent(-1.0, 0.0, True, now)  # the page sends keys each frame
+            return loop.tick(now, 0.01).intent.x
+
+        assert tick(NOW) == 0.3 and tick(t_s + stale_s) == 0.3
+        assert tick(t_s + stale_s + 0.001) == -1.0
+        # the worst hold after it lands is ahead_s plus the stale window: 0.5 s
+        assert t_s + stale_s - NOW <= 2 * stale_s
+    finally:
+        sender.close()
+        hand_in.close()
