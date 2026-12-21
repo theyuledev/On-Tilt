@@ -11,6 +11,12 @@ TURN_LIMIT_DEG = 80.0
 TURNS = ("hand_face_cone_deg", "hand_max_turn_deg")
 
 
+def spread_ok(v) -> bool:
+    """A hand_min_spread the palm check can use: s1/s0 runs from 0 to 1, and at 1 every palm
+    would be skipped."""
+    return isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v < 1
+
+
 class Skip(Enum):
     SKIP = "skip"
 

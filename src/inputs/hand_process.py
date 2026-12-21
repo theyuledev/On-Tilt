@@ -22,7 +22,7 @@ from src.inputs.hand import (
     send_intent,
 )
 from src.inputs.hand_view import JPEG_PERIOD_S, frame_jpg, publish
-from src.inputs.palm import TURN_LIMIT_DEG, TURNS, palm_spread
+from src.inputs.palm import TURN_LIMIT_DEG, TURNS, palm_spread, spread_ok
 from src.inputs.prediction import HandPredictor, LeadMarker
 from src.io.camera import WARMUP_READS, CameraSource, find_camera, overhead_shape
 from src.io.settings import ROOT, env, load
@@ -68,8 +68,7 @@ def check_palm(inp: dict) -> None:
     n, spread = inp["hand_median_n"], inp["hand_min_spread"]
     if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
         raise SystemExit(f"input.hand_median_n must be a whole number from 1, not {n!r}")
-    number = isinstance(spread, int | float) and not isinstance(spread, bool)
-    if not (number and 0 <= spread < 1):
+    if not spread_ok(spread):
         raise SystemExit(
             f"input.hand_min_spread must be a number from 0 to below 1, not {spread!r}"
         )

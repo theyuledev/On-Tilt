@@ -104,6 +104,9 @@ def test_an_armed_loop_takes_no_settings(page, loop):
         ("input.hand_face_cone_deg", 85.0, "at most 80"),
         ("input.hand_max_turn_deg", 90.0, "at most 80"),
         ("input.hand_max_turn_deg", 0.0, "above 0"),
+        ("input.hand_min_spread", -0.2, "from 0 to below 1"),
+        ("input.hand_min_spread", 1.0, "from 0 to below 1"),
+        ("input.hand_min_spread", 1.5, "from 0 to below 1"),
     ],
 )
 def test_a_bad_change_is_refused_whole_and_nothing_is_written(page, loop, path, value, why):
@@ -187,3 +190,9 @@ def test_the_palm_cone_and_cutoff_take_the_checked_in_values_and_the_limit_itsel
         assert page.post(URL, json=changes).status_code == 200
     assert base["hand_max_turn_deg"] <= 80.0
     assert loop.cfg["input"]["hand_max_turn_deg"] == 80.0
+
+
+def test_the_palm_spread_takes_0_and_the_checked_in_value(page, loop):
+    for value in (0.0, load()["input"]["hand_min_spread"]):
+        assert page.post(URL, json={"input.hand_min_spread": value}).status_code == 200
+        assert loop.cfg["input"]["hand_min_spread"] == value
