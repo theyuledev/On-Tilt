@@ -39,6 +39,28 @@ hand_mode = "tilt"
 hand_flip_x = false
 hand_flip_y = false
 hand_port = { value = 9001, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+# a palm whose finger bases squash under min_spread of its length is skipped; the side facing
+# the camera is picked only within face_cone_deg of square, past max_turn_deg reads as no hand
+hand_min_spread = { value = 0.25, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+hand_face_cone_deg = { value = 45.0, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+hand_max_turn_deg = { value = 70.0, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+hand_median_n = { value = 3, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+# the plate's look ahead, at most one capture and never past predict_s (0 = off); a gap over
+# predict_gap_s starts the prediction and the lead over
+hand_predict_s = { value = 0.033, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+hand_predict_gap_s = { value = 0.1, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+# the lead marker, display only: where the hand heads lead_s ahead from a slope over lead_frames
+# captures, shown above lead_on and hidden below lead_off (intent units a second)
+lead_s = { value = 0.3, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_frames = { value = 5, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_min_cutoff_hz = { value = 1.0, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_beta = { value = 0.5, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_d_cutoff_hz = { value = 1.0, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_on = { value = 1.2, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_off = { value = 0.6, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_max = { value = 0.5, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+lead_fade_s = { value = 0.08, label = "uncalibrated default (NOT TESTED, expected predicted default value)" }
+hand_view_lead = true
 
 [control]
 mode = "hand"

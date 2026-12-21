@@ -153,7 +153,8 @@ def test_hand_process_switches_how_it_reads_when_told_a_mode_and_reports_it():
     def model(img, t):
         if not told:
             cap.alive = False
-        return (0.5, 0.5)
+        # a palm spot in palm mode, the palm normal square to the camera in tilt mode
+        return (0.5, 0.5) if hand.mode == "palm" else (0.0, 0.0, -1.0)
 
     frames = CameraSource(cap)
     hand_process.run(

@@ -98,6 +98,15 @@ def test_an_armed_loop_takes_no_settings(page, loop):
         ("control.mode", "nope", "one of"),
         ("input.hand_mode", "fist", "one of"),
         ("game.maze", "no-such-maze", "does not load"),
+        ("input.lead_frames", 1, "at least 2"),
+        ("input.hand_median_n", 0, "above 0"),
+        ("input.lead_fade_s", 0.0, "above 0"),
+        ("input.hand_face_cone_deg", 85.0, "at most 80"),
+        ("input.hand_max_turn_deg", 90.0, "at most 80"),
+        ("input.hand_max_turn_deg", 0.0, "above 0"),
+        ("input.hand_min_spread", -0.2, "from 0 to below 1"),
+        ("input.hand_min_spread", 1.0, "from 0 to below 1"),
+        ("input.hand_min_spread", 1.5, "from 0 to below 1"),
     ],
 )
 def test_a_bad_change_is_refused_whole_and_nothing_is_written(page, loop, path, value, why):
@@ -167,3 +176,23 @@ def test_restart_asks_the_app_to_leave_but_never_while_armed(page, loop):
     loop.safety = type(loop.safety)()
     assert page.post("/restart").json() == {"restarting": True}
     assert left == [True] and page.app.state.restart
+
+
+def test_a_hand_look_ahead_of_0_is_taken_since_it_means_off(page, loop):
+    assert page.post(URL, json={"input.hand_predict_s": 0.0}).status_code == 200
+    assert loop.cfg["input"]["hand_predict_s"] == 0.0
+
+
+def test_the_palm_cone_and_cutoff_take_the_checked_in_values_and_the_limit_itself(page, loop):
+    base = load()["input"]
+    for value in (base["hand_face_cone_deg"], 80.0):
+        changes = {"input.hand_face_cone_deg": value, "input.hand_max_turn_deg": value}
+        assert page.post(URL, json=changes).status_code == 200
+    assert base["hand_max_turn_deg"] <= 80.0
+    assert loop.cfg["input"]["hand_max_turn_deg"] == 80.0
+
+
+def test_the_palm_spread_takes_0_and_the_checked_in_value(page, loop):
+    for value in (0.0, load()["input"]["hand_min_spread"]):
+        assert page.post(URL, json={"input.hand_min_spread": value}).status_code == 200
+        assert loop.cfg["input"]["hand_min_spread"] == value

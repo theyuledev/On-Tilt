@@ -23,7 +23,7 @@ async def one_tick(loop):
     loop.tick(1.0, 0.01)
 
 
-def off(*a):
+def off(*a, **k):
     raise OSError("off")
 
 

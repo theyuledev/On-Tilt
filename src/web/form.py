@@ -6,6 +6,8 @@ from dataclasses import asdict
 from src import switches
 from src.contracts import Choices
 from src.games import maze
+from src.inputs.palm import TURN_LIMIT_DEG, TURNS, spread_ok
+from src.inputs.prediction import SLOPE_MIN
 from src.io import settings
 from src.modes import MODES, make_mode
 from src.modes.spot import held
@@ -21,7 +23,19 @@ POSITIVE = (
     ("vision", "line_min_mm"),
     ("vision", "line_step_mm"),
     ("control", "sim_tick_hz"),
+    ("input", "hand_median_n"),
+    ("input", "lead_frames"),
+    ("input", "lead_fade_s"),
+    ("input", "lead_min_cutoff_hz"),
+    ("input", "lead_d_cutoff_hz"),
+    *(("input", k) for k in TURNS),
 )
+# counts that need more than one
+MINIMUMS = {("input", "lead_frames"): SLOPE_MIN}
+# nearer edge on the palm's sign can be picked wrong, a full tilt the wrong way
+MAXIMUMS = {("input", k): TURN_LIMIT_DEG for k in TURNS}
+# the same rule the hand process checks at start, so the page can't save what stops it
+RULES = {("input", "hand_min_spread"): (spread_ok, "from 0 to below 1")}
 ONE_OF = {
     ("control", "mode"): tuple(MODES),
     ("input", "hand_mode"): switches.ALLOWED["hand_mode"],
@@ -79,6 +93,12 @@ def check(cfg: dict, changes: dict) -> dict[tuple[str, str], object]:
             raise ValueError(f"{path} {e}") from None
         if (section, key) in POSITIVE and value <= 0:
             raise ValueError(f"{path} must be above 0")
+        if (section, key) in MINIMUMS and value < MINIMUMS[section, key]:
+            raise ValueError(f"{path} must be at least {MINIMUMS[section, key]}")
+        if (section, key) in MAXIMUMS and value > MAXIMUMS[section, key]:
+            raise ValueError(f"{path} must be at most {MAXIMUMS[section, key]:g}")
+        if (section, key) in RULES and not RULES[section, key][0](value):
+            raise ValueError(f"{path} must be {RULES[section, key][1]}")
         if value not in ONE_OF.get((section, key), (value,)):
             raise ValueError(f"{path} must be one of {', '.join(ONE_OF[section, key])}")
         out[section, key] = value

@@ -18,6 +18,22 @@ function padDot(ctx, intent, deadZone) {
   ctx.fill();
 }
 
+// where the hand is heading, display only: a thin stick from the dot to a hollow ring
+function padLead(ctx, s) {
+  const lead = s.hand_lead;
+  if (!lead || !(lead[2] > 0)) return;
+  const onPad = ([x, y]) => { const out = Math.max(1, Math.hypot(x, y)); return [x / out, y / out]; };
+  const tip = onPad(lead);
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, lead[2]);
+  ctx.lineWidth = 0.03;
+  ctx.strokeStyle = PAD_DOT;
+  polyline(ctx, [onPad([s.intent.x, s.intent.y]), tip]);
+  circle(ctx, tip, 0.08);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawPad(ctx, cfg, s) {
   const px = fit(ctx.canvas), k = px / (2 * PAD_VIEW);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -34,5 +50,6 @@ function drawPad(ctx, cfg, s) {
   polyline(ctx, [[-1, 0], [1, 0]]);
   polyline(ctx, [[0, -1], [0, 1]]);
   if (s.hand_progress !== undefined) padRing(ctx, s.hand_progress);
+  padLead(ctx, s);
   padDot(ctx, s.intent, cfg.dead_zone);
 }

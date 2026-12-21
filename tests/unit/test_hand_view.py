@@ -44,7 +44,8 @@ def test_frame_jpg_reads_the_model_result_with_or_without_a_hand():
     img = np.zeros((480, 640, 3), np.uint8)
     for lms in ([], [LANDMARKS]):
         result = SimpleNamespace(hand_landmarks=lms, hand_world_landmarks=lms)
-        jpg = frame_jpg(img, result, None, INTENT, False)
+        reading = (0.5, 0.5) if lms else None
+        jpg = frame_jpg(img, result, None, reading, INTENT, False, mode="palm")
         assert cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR).shape == img.shape
 
 
@@ -100,7 +101,9 @@ class Frames:
 def run_hand(view=False):
     events = []
     times = iter(i * STEP_S for i in range(100))
-    show = {"show": lambda img, intent: events.append(("show", int(img[0, 0]), intent))}
+    show = {
+        "show": lambda img, intent, label, lead: events.append(("show", int(img[0, 0]), intent))
+    }
     hand_process.run(
         Frames(10),
         lambda img, t: (0.5 + t / 10, 0.5),
@@ -134,7 +137,7 @@ def test_page_shows_the_hand_cam_in_a_tile_by_the_top_cam_and_retries_it():
 def test_a_broken_view_never_stops_the_intents(capsys):
     sent, tries = [], []
 
-    def broken(img, intent):
+    def broken(img, intent, label, lead):
         tries.append(intent)
         raise OSError("disk full")
 

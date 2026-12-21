@@ -4,8 +4,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from src.inputs.hand import HandIntent, palm_angles, palm_center
+from src.inputs.hand import HandIntent
 from src.inputs.hand_process import reading_for
+from src.inputs.palm import PALM, SKIP, palm_angles, palm_center, palm_normal
 from tests.unit.test_hand import CFG
 
 pytestmark = pytest.mark.unit
@@ -16,6 +17,7 @@ TILT = {**CFG, "hand_mode": "tilt"}
 FLAT = np.zeros((21, 3))
 FLAT[5] = (0.03, -0.08, 0.0)
 FLAT[9] = (0.01, -0.09, 0.0)
+FLAT[13] = (-0.01, -0.085, 0.0)
 FLAT[17] = (-0.03, -0.07, 0.0)
 
 
@@ -97,16 +99,58 @@ def test_flips_negate_their_own_axis():
     assert (fx.x, fx.y) == (-i.x, i.y) and (fy.x, fy.y) == (i.x, -i.y)
 
 
-def test_a_palm_with_no_normal_reads_as_no_hand():
-    assert palm_angles(world(np.zeros((21, 3)))) is None
+# a hand that is there with a broken palm is skipped, not lost: nothing changes, nothing is sent
+def test_a_palm_with_no_normal_is_skipped():
+    assert palm_angles(world(np.zeros((21, 3)))) is SKIP
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_a_non_finite_palm_is_skipped(bad):
+    pts = FLAT.copy()
+    pts[9, 2] = bad
+    assert palm_angles(world(pts)) is SKIP
+
+
+def test_a_collinear_palm_is_skipped():
+    pts = np.zeros((21, 3))
+    pts[list(PALM), 0] = np.arange(len(PALM))
+    assert palm_angles(world(pts)) is SKIP
+
+
+@pytest.mark.parametrize("flat", [FLAT, mirror(FLAT)], ids=["right hand", "left hand"])
+def test_simultaneous_tilt_matches_the_palm_normal(flat):
+    rotation = rot_y(-15) @ rot_x(-20)
+    pts = flat @ rotation.T
+    normal = rotation @ np.array([0.0, 0.0, -1.0])
+    expected = np.degrees(np.arctan2(normal[:2], -normal[2]))
+    assert palm_angles(world(pts)) == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("rotation", [rot_y(-15), rot_x(-20)], ids=["roll", "pitch"])
+def test_all_finger_bases_reduce_synthetic_landmark_noise(rotation):
+    rng = np.random.default_rng(42)
+    pts = FLAT @ rotation.T
+    expected = np.array(palm_angles(world(pts)))
+    fitted, triangle = [], []
+    for _ in range(1000):
+        noisy = pts.copy()
+        noisy[list(PALM)] += rng.normal(0.0, 0.002, (len(PALM), 3))
+        fitted.append(np.array(palm_angles(world(noisy))) - expected)
+        normal = np.cross(noisy[5] - noisy[0], noisy[17] - noisy[0])
+        if normal[2] > 0:
+            normal = -normal
+        triangle.append(np.degrees(np.arctan2(normal[:2], -normal[2])) - expected)
+    assert (np.std(fitted, axis=0) < np.std(triangle, axis=0)).all()
 
 
 def test_hand_mode_picks_the_reading_and_a_bad_one_stops_at_startup():
     spots = [SimpleNamespace(x=0.1 * i, y=0.5, z=0.0) for i in range(21)]
-    result = SimpleNamespace(
-        hand_landmarks=[spots], hand_world_landmarks=[world(right_side_down(FLAT, 20))]
-    )
-    assert reading_for("tilt")(result) == pytest.approx((20, 0), abs=1e-6)
-    assert reading_for("palm")(result) == palm_center(spots)
+    tilted = world(right_side_down(FLAT, 20))
+    result = SimpleNamespace(hand_landmarks=[spots], hand_world_landmarks=[tilted])
+    # tilt mode reads the palm normal, the hand turns it into angles with its own sign
+    normal = reading_for("tilt", CFG)(result)
+    assert normal == palm_normal(tilted, CFG["hand_min_spread"])
+    assert HandIntent(TILT).tilt(normal, 0.0) == pytest.approx((20, 0), abs=1e-6)
+    assert reading_for("palm", CFG)(result) == palm_center(spots)
     with pytest.raises(SystemExit, match="hand_mode"):
-        reading_for("roll")
+        reading_for("roll", CFG)

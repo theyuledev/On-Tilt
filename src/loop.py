@@ -45,6 +45,7 @@ class Loop:
         self.plate_lost, self.plate_outline = False, None
         self.stale = False
         self.hand_seen = self.hand_calibrating = False
+        self.hand_lead = None  # display only: where the steering hand is heading
         self.mode = cfg["control"]["mode"]
         self.ball: BallState | None = None
         self.ball_px: BallPx | None = None
@@ -128,12 +129,12 @@ class Loop:
 
     def _intent(self, now: float) -> tuple[Intent, bool]:
         rig = self.cfg["rig"]
-        intent = self.keys.latest()
+        intent, self.hand_lead = self.keys.latest(), None
         if self.hand is not None:
             hand = self.hand.latest()
             fresh = now - hand.t_s <= rig["stale_intent_s"]
             if hand.valid and fresh and not self.keys_only:
-                intent = hand
+                intent, self.hand_lead = hand, getattr(self.hand, "lead", None)
             # a dead hand process must not leave the page saying the hand is live
             self.hand_seen = fresh and self.hand.seen
             self.hand_calibrating = fresh and self.hand.calibrating
@@ -209,6 +210,8 @@ class Loop:
         snap["hand_seen"] = self.hand_seen
         snap["hand_calibrating"] = self.hand_calibrating
         snap["hand_progress"] = self.hand.progress if self.hand is not None else 0.0
+        snap["hand_lead"] = self.hand_lead
+        snap["hand_lead_view"] = getattr(self.hand, "view_lead", None)
         e = self._watch("predict", self.last.t_s) if self.last else None
         snap["est"] = [e.x_mm, e.y_mm, e.vx_mm_s, e.vy_mm_s] if e is not None and e.valid else None
         snap["exposure"] = self.exposure
