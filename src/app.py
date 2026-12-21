@@ -50,7 +50,8 @@ def main() -> None:
     if mode not in MODES:
         raise SystemExit(f"control.mode {mode!r} is not one of {sorted(MODES)}")
     try:
-        hand = HandInput(cfg["input"]["hand_port"])
+        # a hand stamp further ahead than the stale window is dropped, it would never go stale
+        hand = HandInput(cfg["input"]["hand_port"], ahead_s=cfg["rig"]["stale_intent_s"])
     except OSError as e:
         print(f"hand input off: {e}")
         hand = None

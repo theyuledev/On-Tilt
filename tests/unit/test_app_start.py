@@ -35,7 +35,7 @@ class Cam:
         pass
 
 
-def boom(*a):
+def boom(*a, **k):
     raise OSError("uvc-util: no such file")
 
 

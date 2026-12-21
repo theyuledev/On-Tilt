@@ -1,6 +1,7 @@
 import json
 import math
 import socket
+import time
 from collections import deque
 from dataclasses import asdict
 from statistics import median
@@ -20,6 +21,8 @@ from src.inputs.palm import (  # noqa: F401
 RECENTRE = b"c"
 LEAD = {True: b"lead 1", False: b"lead 0"}
 SPAN = {"tilt": "hand_tilt_span_deg", "palm": "hand_span"}
+# the largest udp datagram there is, so a packet is never cut short and thrown away
+UDP_MAX = 65535
 
 
 def _clamp(v: float) -> float:
@@ -36,8 +39,12 @@ def signs(cfg: dict) -> tuple[float, float]:
 def _finite(v) -> bool:
     try:
         return math.isfinite(v)
-    except TypeError:
+    except (TypeError, OverflowError):  # not a number, or an int too big for a float
         return False
+
+
+def _number(v) -> bool:
+    return not isinstance(v, bool) and _finite(v)
 
 
 class HandIntent:
@@ -257,14 +264,30 @@ def _lead(raw) -> tuple[float, float, float] | None:
     return tuple(float(v) for v in raw) if ok else None
 
 
-class HandInput:
-    """App side: keeps the newest intent the hand process sent."""
+def _odd(msg: dict) -> str | None:
+    """The first optional field of the wrong kind, if any."""
+    kinds = {
+        "seen": lambda v: isinstance(v, bool),
+        "calibrating": lambda v: isinstance(v, bool),
+        "progress": _number,
+        "lag_s": _number,
+        "mode": lambda v: isinstance(v, str) and v in SPAN,
+    }
+    return next((k for k, ok in kinds.items() if k in msg and not ok(msg[k])), None)
 
-    def __init__(self, port: int):
+
+class HandInput:
+    """App side: keeps the newest intent the hand process sent. No packet can stop the app: one
+    that is not whole and sane is dropped and counted, and the last good intent stays."""
+
+    def __init__(self, port: int, *, clock=time.monotonic, ahead_s: float | None = None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", port))
         self.sock.setblocking(False)
         self.port = self.sock.getsockname()[1]
+        # a stamp further ahead than ahead_s would stay fresh for ever; None takes any stamp
+        self.clock, self.ahead_s = clock, ahead_s
+        self.dropped = 0
         self._intent = Intent(x=0.0, y=0.0, valid=False, t_s=0.0)
         self._peer = None
         self.seen = self.calibrating = False
@@ -279,12 +302,14 @@ class HandInput:
     def latest(self) -> Intent:
         while True:
             try:
-                data, self._peer = self.sock.recvfrom(1024)
+                data, peer = self.sock.recvfrom(UDP_MAX)
             except BlockingIOError:
                 return self._intent
-            msg = json.loads(data)
-            if not (math.isfinite(msg["x"]) and math.isfinite(msg["y"])):
+            msg = self._parse(data)
+            if msg is None:
                 continue
+            # only a whole packet says who to answer and what the flags are
+            self._peer = peer
             # an intent at all means a palm was there, older senders only send the intent
             self.seen = msg.get("seen", True)
             self.calibrating = msg.get("calibrating", False)
@@ -298,6 +323,35 @@ class HandInput:
                 self._tell(LEAD[self._want_lead])
             # built by name, so a field a newer sender adds is never a crash here
             self._intent = Intent(x=msg["x"], y=msg["y"], valid=msg["valid"], t_s=msg["t_s"])
+
+    def _parse(self, data: bytes) -> dict | None:
+        """The packet when the whole of it is good, else None and it counts as dropped."""
+        try:
+            msg = json.loads(data)
+            if not isinstance(msg, dict):
+                why = "not a json object"
+            elif missing := [k for k in ("x", "y", "valid", "t_s") if k not in msg]:
+                why = f"no {missing[0]}"
+            elif not all(_number(msg[k]) for k in ("x", "y", "t_s")):
+                why = "x, y or t_s is not a finite number"
+            elif abs(msg["x"]) > 1 or abs(msg["y"]) > 1:
+                # an intent runs from -1 to 1, past it the tilt grows without bound
+                why = "x or y past 1"
+            elif not isinstance(msg["valid"], bool):
+                why = "valid is not a bool"
+            elif odd := _odd(msg):
+                why = f"{odd} is the wrong kind"
+            elif self.ahead_s is not None and msg["t_s"] > self.clock() + self.ahead_s:
+                why = "stamped in the future"
+            else:
+                return msg
+        except Exception as e:
+            # dropping it is the whole point here, whatever the packet did to the parser
+            why = repr(e)
+        if not self.dropped:
+            print(f"hand packet dropped: {why}")
+        self.dropped += 1
+        return None
 
     def _heard(self, mode: str | None) -> None:
         if self.mode is None:
