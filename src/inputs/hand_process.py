@@ -132,7 +132,7 @@ def run(
         label, out = reading, SKIP
         if reading is not SKIP:
             if hand.mode == "tilt" and reading is not None:
-                reading = hand.tilt(reading, t)
+                reading = hand.tilt(reading, t, recentre)
                 label = reading if reading is SKIP else hand.angles
             if reading is not SKIP:
                 out = hand.update(reading, t, recentre)

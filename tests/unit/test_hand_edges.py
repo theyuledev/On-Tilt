@@ -88,13 +88,26 @@ def test_a_skip_run_past_stale_restarts_the_sign_and_eases_in_under_it_reads_on(
     # a skip sends nothing, the app holds the last intent meanwhile
     assert not any(starts[2] <= t < starts[3] for t, _ in sent)
     if skips * DT > STALE_S:
-        # past stale the sign is picked afresh, and 55 degrees is outside the entry cone
-        assert starts[3] not in by_t and starts[4] not in by_t
-        assert hand.palm.sign is None and not hand.seen
+        # past stale the filter and median start over, but the neutral is kept and so is the
+        # side it was set on: the steep palm reads at once and eases in from zero
+        first, second = by_t[starts[3]], by_t[starts[4]]
+        assert first.valid and (first.x, first.y) == (0.0, 0.0)
+        assert second.valid and second.x == pytest.approx(DT / INPUT["key_ramp_s"])
+        assert len(hand._readings) == 2 and hand.palm.sign == hand.neutral_sign == 1.0
     else:
         # under it the sign holds, so the steep palm reads on and the median votes it in
         assert by_t[starts[3]].valid and by_t[starts[3]].x == pytest.approx(0.4, abs=0.02)
         assert by_t[starts[4]].valid and by_t[starts[4]].x > 0.9
+
+
+def test_a_skip_run_past_stale_with_no_neutral_yet_picks_the_sign_afresh_in_the_entry_cone():
+    steep = seen(right_side_down(FLAT, 55))
+    pictures, starts = timeline((seen(FLAT), 10), (broken(), 12), (steep, 2))
+    sent, hand = play(pictures)
+    assert hand.neutral is None
+    # past stale the sign is picked afresh, and 55 degrees is outside the entry cone
+    assert not any(t >= starts[2] for t, _ in sent)
+    assert hand.palm.sign is None and not hand.seen
 
 
 def test_after_a_skip_run_past_stale_the_first_good_picture_eases_in_from_zero():
@@ -170,16 +183,23 @@ def test_a_mode_switch_with_a_recentre_pending_never_kicks_the_plate():
     assert after and all(abs(i.x) < 1e-6 and abs(i.y) < 1e-6 for i in after)
 
 
-def test_past_the_turn_cutoff_the_hand_is_lost_once_then_waits_for_a_square_palm(monkeypatch):
+def test_past_the_turn_cutoff_the_hand_is_lost_once_and_reads_again_back_inside_it(monkeypatch):
     monkeypatch.setattr(hand_process, "JPEG_PERIOD_S", 0.0)  # a view for every picture
     labels = []
-    pictures, starts = timeline(*STEERING, (seen(right_side_down(FLAT, 80)), 4))
+    turned, back = seen(right_side_down(FLAT, 80)), seen(right_side_down(FLAT, 60))
+    pictures, starts = timeline(*STEERING, (turned, 4), (back, 3))
     sent, hand = play(pictures, show=lambda img, intent, label, lead: labels.append(label))
     # the first turned picture is a lost hand, never the last angles; the sign goes with it,
-    # so the next ones are outside the entry cone and send nothing
-    assert labels[-4:] == [None, SKIP, SKIP, SKIP]
-    after = [i for t, i in sent if t >= starts[2]]
-    assert len(after) == 1 and not after[0].valid and not hand.seen
+    # and while it stays past the cutoff nothing reads and nothing is sent
+    assert labels[-7:-3] == [None, SKIP, SKIP, SKIP]
+    after = [i for t, i in sent if starts[2] <= t < starts[3]]
+    assert len(after) == 1 and not after[0].valid
+    # back inside the cutoff with the neutral kept it reads at once, on the neutral's side,
+    # easing in from zero
+    assert labels[-3:] == [pytest.approx((60.0, 0.0), abs=1e-6)] * 3
+    back_in = [i for t, i in sent if t >= starts[3]]
+    assert [i.valid for i in back_in] == [True] * 3 and (back_in[0].x, back_in[0].y) == (0, 0)
+    assert 0 < back_in[1].x < back_in[2].x < 1 and hand.seen
 
 
 def test_the_lead_still_shows_with_the_plate_look_ahead_off():
@@ -300,18 +320,39 @@ def test_any_size_of_palm_reads_as_a_finite_tilt_or_a_skip(scale):
         assert out in (SKIP, None) or all(math.isfinite(v) for v in out)
 
 
-def test_a_palm_outside_the_entry_cone_after_a_loss_changes_nothing():
+def calibrated_flat():
     hand = HandIntent({**INPUT, "hand_mode": "tilt"}, stale_s=STALE_S)
     flat = palm_normal(world(FLAT), None)
     t = 0.0
     for _ in range(40):
         hand.update(hand.tilt(flat, t), t)
         t += DT
+    assert hand.neutral is not None
+    return hand, t
+
+
+def test_a_palm_outside_the_entry_cone_after_a_loss_changes_nothing():
+    # with no neutral to keep the side of: lost while still holding still for the first one
+    hand = HandIntent({**INPUT, "hand_mode": "tilt"}, stale_s=STALE_S)
+    flat = palm_normal(world(FLAT), None)
+    t = 0.0
+    for _ in range(10):
+        hand.update(hand.tilt(flat, t), t)
+        t += DT
     hand.update(None, t)
+    assert hand.neutral is None and hand.calibrating is False
     steep = palm_normal(world(right_side_down(FLAT, 60)), None)
     before = copy.deepcopy(hand.__dict__)
     assert hand.tilt(steep, t + DT) is SKIP
     assert hand.__dict__ == before
+
+
+def test_a_palm_outside_the_entry_cone_after_a_short_loss_reads_on_the_neutral_side():
+    hand, t = calibrated_flat()
+    hand.update(None, t)
+    steep = palm_normal(world(right_side_down(FLAT, 60)), None)
+    assert hand.tilt(steep, t + DT) == pytest.approx((60.0, 0.0), abs=1e-6)
+    assert hand.palm.sign == hand.neutral_sign == 1.0
 
 
 def test_a_kill_and_a_lead_switch_in_one_message_both_happen():

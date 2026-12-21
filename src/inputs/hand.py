@@ -90,13 +90,17 @@ class HandIntent:
     def _new(self, t) -> bool:
         return _finite(t) and (self._used is None or t > self._used)
 
-    def tilt(self, normal, t: float) -> tuple[float, float] | Skip | None:
+    def tilt(self, normal, t: float, recentre: bool = False) -> tuple[float, float] | Skip | None:
         """Palm normal -> (roll, pitch) degrees, SKIP, or None past the turn cutoff.
         Runs before update in tilt mode; only update moves the stamp on."""
         if not self._new(t):
             return SKIP
         self._gap(t)
-        angles = self.palm.read(normal)
+        # back from a short dropout the hand keeps the side its neutral was set on; a recentre
+        # waits for a square palm, so the new neutral leaves the span before the cutoff
+        kept = self.neutral is not None and self.neutral_sign is not None
+        keep = self.neutral_sign if self.palm.sign is None and kept and not recentre else None
+        angles = self.palm.read(normal, keep)
         if angles is SKIP:
             return SKIP
         self.angles, self.tilt_sign = angles, self.palm.sign

@@ -70,10 +70,18 @@ def palm_angles(world, min_spread: float | None = None) -> tuple[float, float] |
     return _angles(n, -1.0 if n[2] > 0 else 1.0)
 
 
+def _turn(n: tuple[float, float, float], s: float) -> float:
+    # degrees the palm is turned from square to the camera, on side s
+    return math.degrees(math.acos(max(-1.0, min(1.0, -s * n[2]))))
+
+
 @dataclass
 class PalmTilt:
-    """Roll and pitch with the normal's sign picked once per appearance, so turning the palm past
-    edge on reads as no hand instead of a full tilt the wrong way."""
+    """Roll and pitch with the normal's sign held for as long as the hand is seen, so turning the
+    palm past edge on reads as no hand instead of a full tilt the wrong way.
+
+    A fresh sign is picked only within face_cone_deg of square. A hand back after a short dropout
+    may keep the sign remembered with its neutral instead, anywhere inside the turn cutoff."""
 
     face_cone_deg: float
     max_turn_deg: float
@@ -86,18 +94,21 @@ class PalmTilt:
     def reset(self) -> None:
         self.sign = None
 
-    def read(self, normal) -> tuple[float, float] | Skip | None:
+    def read(self, normal, keep: float | None = None) -> tuple[float, float] | Skip | None:
         n = np.asarray(normal, dtype=float)
         size = float(np.linalg.norm(n)) if n.shape == (3,) else 0.0
         if not (size > 0 and math.isfinite(size)):
             return SKIP
         n = tuple(float(v) for v in n / size)
         if self.sign is None:
-            # only a palm square enough to the camera says which side faces it
-            if math.degrees(math.acos(min(1.0, abs(n[2])))) > self.face_cone_deg:
+            if keep is not None and _turn(n, keep) <= self.max_turn_deg:
+                # back on the side the neutral was set on, so no need to square up first
+                self.sign = keep
+            elif math.degrees(math.acos(min(1.0, abs(n[2])))) > self.face_cone_deg:
+                # only a palm square enough to the camera says which side faces it
                 return SKIP
-            self.sign = -1.0 if n[2] > 0 else 1.0
-        facing = max(-1.0, min(1.0, -self.sign * n[2]))
-        if math.degrees(math.acos(facing)) > self.max_turn_deg:
+            else:
+                self.sign = -1.0 if n[2] > 0 else 1.0
+        if _turn(n, self.sign) > self.max_turn_deg:
             return None
         return _angles(n, self.sign)

@@ -227,12 +227,29 @@ def test_a_gap_in_captures_resets_the_filter_the_median_and_the_sign_then_eases_
     assert copy.deepcopy(hand).tilt(palm_normal_at(55), t) == pytest.approx((55.0, 0.0))
     t += RIG["stale_intent_s"] + DT
     before = copy.deepcopy(hand.__dict__)
+    # the neutral is kept, so is the side it was set on: 55 degrees reads at once
+    assert hand.tilt(palm_normal_at(55), t) == pytest.approx((55.0, 0.0))
+    assert hand._euro == (None, None) and not hand._readings
+    assert hand.neutral == before["neutral"] and not hand.seen
+    assert hand.palm.sign == hand.neutral_sign == 1.0
+    first = hand.update(hand.angles, t)
+    assert first.valid and (first.x, first.y) == (0.0, 0.0)
+    assert list(hand._readings) == [pytest.approx((55.0, 0.0))]
+
+
+def test_a_gap_in_captures_with_no_neutral_yet_picks_the_sign_afresh_in_the_entry_cone():
+    hand = HandIntent(INPUT, stale_s=RIG["stale_intent_s"])
+    t = 0.0
+    for _ in range(10):
+        hand.update(hand.tilt(palm_normal_at(0), t), t)
+        t += DT
+    assert hand.neutral is None and hand.palm.sign == 1.0
+    t += RIG["stale_intent_s"]
+    before = copy.deepcopy(hand.__dict__)
     assert hand.tilt(palm_normal_at(55), t) is SKIP
     assert hand.palm.sign is None and hand._euro == (None, None) and not hand._readings
-    assert hand.neutral == before["neutral"] and not hand.seen
-    first = hand.update(hand.tilt(tilted, t + DT), t + DT)
-    assert first.valid and (first.x, first.y) == (0.0, 0.0)
-    assert list(hand._readings) == [pytest.approx((20.0, 0.0))]
+    assert hand.neutral is None and not hand.seen and hand._samples == []
+    assert before["palm"].sign == 1.0
 
 
 def palm_normal_at(roll):
